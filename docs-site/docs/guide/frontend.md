@@ -213,6 +213,12 @@ The Dockerfile builds the SPA with Bun/Vite and serves it with Caddy. Caddy:
 The image contains no deployment-specific API URL. The same image works for
 Compose, the Ansible deployment and a local preview.
 
+The runtime stage is `scratch`: it carries the Caddy binary, the built SPA, the
+CA bundle, the Caddyfile and the writable `/data`, `/config` and `/tmp`
+directories, but no shell, package manager or libc. Use the Caddy logs and
+host-side inspection instead of a shell session in the container. Caddy runs as
+a non-root user and binds 80/443 through `CAP_NET_BIND_SERVICE` on the binary.
+
 ## Repository layout
 
 ```text

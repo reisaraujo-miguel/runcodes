@@ -68,10 +68,11 @@ Debian/Ubuntu). A build failing with `cannot find -lc` is that missing package,
 not a source error.
 
 The image is published as `ghcr.io/runcodes-icmc/runcodes-monitor`; the base
-runner image copies the binary from `:latest`. The report format and options are
-part of the judge contract, so release them together. The judge tolerates an
-older report without `mem_peak_bytes` and records the case memory as unknown
-(`-1`).
+runner image copies the binary from `:latest`. The published image is `scratch`
+and contains only the statically linked binary, so it has no shell to exec into
+and is not run on its own. The report format and options are part of the judge
+contract, so release them together. The judge tolerates an older report without
+`mem_peak_bytes` and records the case memory as unknown (`-1`).
 
 ## Related
 

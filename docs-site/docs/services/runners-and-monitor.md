@@ -200,7 +200,9 @@ The monitor is shipped as `ghcr.io/<owner>/<repo>-monitor` (upstream:
 `ghcr.io/runcodes-icmc/runcodes-monitor`); the base Dockerfile is the only place
 that copies the binary out of it. The `:latest` tag is therefore the one in use;
 bumping only the version tags would leave graded containers on the previous
-monitor.
+monitor. The published image is `scratch` and carries only the statically linked
+binary, so it has no shell to exec into and is not meant to be run on its own;
+the runner images provide the userland it executes in.
 
 ## Building and publishing
 

@@ -56,7 +56,10 @@ podman-compose -p runcodes-<stack> -f compose.yml logs -f --tail=100 <service>
 
 Container names are stable: `runcodes-edge-backend`, `runcodes-data-database`,
 `runcodes-compute-judge`, `runcodes-obs-prometheus`, and so on. `podman logs`
-and `podman exec` work directly.
+works for every service. Opening a shell in the container
+(`podman exec -it ... sh`) needs a shell binary, which the scratch application
+images (frontend, backend and judge) do not have; inspect those from the host
+instead, as the troubleshooting sections below show.
 
 ### Restart one service
 
