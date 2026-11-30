@@ -48,36 +48,72 @@ RUN CGO_ENABLED=0 xcaddy build v2.11.9 \
     --replace golang.org/x/crypto=golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2 \
     --output /usr/bin/caddy
 
-FROM alpine:3.24 AS dist
+# The runtime image is scratch, so the capability must be set here, where a
+# shell and setcap still exist. The official builder image installs libcap and
+# normally has xcaddy set the capability on its output; apply it explicitly so
+# a change in that default cannot silently leave the non-root Caddy unable to
+# bind 80/443.
+RUN setcap cap_net_bind_service=+ep /usr/bin/caddy && \
+    getcap /usr/bin/caddy | grep -q cap_net_bind_service
 
-# Upgrade rather than pin: an exact `zlib=<revision>` breaks the build as soon
-# as Alpine publishes a new revision and removes the old one from the branch.
-# `apk upgrade` still applies the fixed package Trivy asked for.
-RUN apk add --no-cache ca-certificates libcap && apk upgrade --no-cache zlib
+# The capability is an extended attribute, and a builder that does not preserve
+# it across COPY --from would silently publish an image whose non-root Caddy
+# cannot bind 80/443. Copy the binary into a fresh stage and check it there.
+# BuildKit and Buildah preserve the attribute; the legacy Docker builder does
+# not.
+FROM caddy-builder AS caddy-runtime
 
-RUN addgroup -S caddy && adduser -S caddy -G caddy && \
-    mkdir -p /data /config && chown caddy:caddy /data /config
+COPY --from=caddy-builder /usr/bin/caddy /tmp/caddy
+RUN getcap /tmp/caddy | grep -q cap_net_bind_service || { \
+        echo "error: COPY --from dropped cap_net_bind_service; build with BuildKit or Buildah" >&2; \
+        exit 1; \
+    }
 
-COPY --from=caddy-builder /usr/bin/caddy /usr/bin/caddy
+# A scratch image cannot create these paths at build time. Caddy stores
+# certificates under /data and its autosave file under /config; a named volume
+# inherits the ownership of its image path when it is first created, and a
+# relocated bind mount is chowned by Compose's :U suffix. The predecessor
+# Alpine image created the caddy system user as UID 100, GID 101 (the first free
+# system ids after the base image's GID 100 `users` group), so keeping that
+# identity lets existing volumes and mounts keep working. /tmp is here because
+# scratch has no temporary directory; /tmp/.keep makes the empty directory
+# copyable.
+FROM alpine:3.24 AS dirs
 
-# The unprivileged user needs CAP_NET_BIND_SERVICE to bind Caddy's privileged
-# HTTP/HTTPS ports (80/443). Grant it on the binary: capabilities added to the
-# container are dropped when switching from root to the caddy user.
-RUN setcap cap_net_bind_service=+ep /usr/bin/caddy
+RUN mkdir -p /data/caddy /config/caddy /tmp && \
+    touch /tmp/.keep && \
+    chown -R 100:101 /data /config /tmp && \
+    chmod 0700 /data /data/caddy /config /config/caddy && \
+    chmod 1777 /tmp
 
-USER caddy
+FROM scratch AS dist
+
+COPY --from=caddy-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=caddy-runtime /tmp/caddy /usr/bin/caddy
+
+COPY --from=dirs --chown=100:101 /data /data
+COPY --from=dirs --chown=100:101 /config /config
+COPY --from=dirs --chown=100:101 /tmp /tmp
 
 COPY --from=builder /app/dist /usr/share/caddy
 
 COPY Caddyfile /etc/caddy/Caddyfile
 
+# Caddy runs unprivileged; cap_net_bind_service on the binary lets it bind the
+# privileged HTTP/HTTPS ports without a shell or a setuid helper. HOME is not
+# needed because all three XDG directories are set, and the Go binary embeds
+# timezone data (cmd/caddy imports time/tzdata), so neither /etc/passwd nor
+# /usr/share/zoneinfo is required.
+USER 100:101
+
 ENV CADDY_VERSION=v2.11.9 \
     XDG_CONFIG_HOME=/config \
-    XDG_DATA_HOME=/data
+    XDG_DATA_HOME=/data \
+    XDG_CACHE_HOME=/tmp/caddy
 
 EXPOSE 80
 EXPOSE 443
 EXPOSE 2019
 
-ENTRYPOINT ["caddy"]
+ENTRYPOINT ["/usr/bin/caddy"]
 CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
