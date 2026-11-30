@@ -272,6 +272,62 @@ differently (`runcodes-<service>-1` vs `runcodes_<service>_1`), so old
 containers would keep the ports. Also run `./deploy.sh down` when moving a
 stack between providers, not just `up` with the new provider.
 
+### Known issue: run-once dependencies (podman-compose up to 1.6.0)
+
+With podman-compose up to and including the current release (v1.6.0), `up` fails
+after creating the containers:
+
+```text
+ERRO[0000] Starting some container dependencies
+ERRO[0000] "the following dependencies of container … are not running: …: container state improper"
+Error: … starting some containers: internal libpod error
+```
+
+podman-compose puts every `depends_on` entry, including transitive ones, into
+`--requires=` at create time, and podman then requires all of them to be
+running. The run-once initialisation containers in this stack
+(`seaweed-s3-init`, `judge-exec-init`) exit by design, so a nested dependent
+(`judge` → `seaweed` → `seaweed-s3-init`) cannot start. This is
+[containers/podman-compose#1590](https://github.com/containers/podman-compose/issues/1590);
+the fix ([PR #1476](https://github.com/containers/podman-compose/pull/1476)) is
+merged but not in a released version yet.
+
+Run podman-compose from `main` until a release contains the fix:
+
+```bash
+python3 -c "import yaml, dotenv" || sudo apt install -y python3-yaml python3-dotenv
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/containers/podman-compose/main/podman_compose.py \
+  -o ~/.local/bin/podman-compose
+chmod +x ~/.local/bin/podman-compose
+~/.local/bin/podman-compose --version
+```
+
+Select it in `~/.config/containers/containers.conf` (use the absolute path so
+the systemd unit finds it too):
+
+```toml
+[engine]
+compose_providers = ["/home/<user>/.local/bin/podman-compose"]
+```
+
+`--requires` is stored in the existing containers, so recreate them before
+retrying. `./deploy.sh down` is enough when it completes; if it fails on
+network teardown, remove the containers directly and repeat until the list is
+empty:
+
+```bash
+for i in 1 2 3 4 5; do
+  names=$(podman ps -a --format '{{.Names}}' | grep -E '^runcodes[-_]' || true)
+  [ -z "$names" ] && break
+  echo "$names" | xargs -r podman rm -f || true
+done
+./deploy.sh observability
+```
+
+Replace the `~/.local/bin` snapshot with the distro package once a
+podman-compose release includes PR #1476.
+
 ## Image settings
 
 ```bash
