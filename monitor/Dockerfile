@@ -11,13 +11,15 @@ COPY ./src/ ./src/
 RUN cmake -S ./src -B .
 RUN cmake --build .
 
-FROM debian:trixie-slim AS dist
+# The monitor is linked statically (see src/CMakeLists.txt), so the runtime
+# image needs nothing but the binary. The runner images copy it out of here and
+# run it inside their own distribution, which is why it must not depend on this
+# builder's libc.
+FROM scratch AS dist
+
 COPY --from=builder /build/monitor /usr/bin/monitor
 
-# The runner images copy this binary out of here and the image is published on
-# its own, so it carries a non-root user like they do (see
-# runners/base/Dockerfile).
-RUN groupadd --system runcodes && \
-    useradd --system --gid runcodes --no-create-home --home-dir /root --shell /bin/bash runcodes
-
-USER runcodes
+# The image is a carrier for the binary, not a runtime image: it has no shell,
+# entrypoint or libc. It keeps a non-root default for consistency with the
+# runner images, and the numeric id needs no /etc/passwd, which scratch lacks.
+USER 10001:10001
