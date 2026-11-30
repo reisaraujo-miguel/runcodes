@@ -88,7 +88,7 @@ services:
       - "${PRIVATE_IP}:12345:12345"
     volumes:
       - ../../config/compute/config.alloy:/etc/alloy/config.alloy:ro
-      - alloy-data:/var/lib/alloy/data
+      - "${RUNCODES_ALLOY_DATA_DIR:-alloy-data}:/var/lib/alloy/data${RUNCODES_ALLOY_DATA_OPTS:-}"
     security_opt:
       - label=disable
     depends_on:

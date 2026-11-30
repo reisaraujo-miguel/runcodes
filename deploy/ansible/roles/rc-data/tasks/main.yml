@@ -1,4 +1,13 @@
 ---
+- name: Prepare the data volume directories
+  ansible.builtin.include_role:
+    name: rc-volume-dirs
+  vars:
+    volume_dirs:
+      - "{{ runcodes_db_data_dir }}"
+      - "{{ runcodes_redis_data_dir }}"
+      - "{{ runcodes_seaweed_data_dir }}"
+
 - name: Render the data host environment file
   ansible.builtin.template:
     src: env.j2

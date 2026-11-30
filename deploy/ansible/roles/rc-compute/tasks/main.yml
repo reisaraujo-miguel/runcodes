@@ -1,4 +1,11 @@
 ---
+- name: Prepare the compute volume directories
+  ansible.builtin.include_role:
+    name: rc-volume-dirs
+  vars:
+    volume_dirs:
+      - "{{ runcodes_compute_alloy_data_dir }}"
+
 - name: Ensure the shared judge execution directory is writable
   ansible.builtin.file:
     path: "{{ runcodes_judge_exec_dir }}"

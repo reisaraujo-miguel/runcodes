@@ -90,6 +90,16 @@ Use hex/base64url secrets with **no literal `$`** (`podman-compose` interpolates
 variable list, generated secret commands and image-publishing notes are in the
 [setup guide](https://reisaraujo-miguel.github.io/runcodes/deployment/ansible-setup.html).
 
+Persistent volumes use named Podman volumes by default. To keep one on another
+disk, set the matching `config_runcodes_*_data_dir` in `config.yml` to an
+absolute path (for example `config_runcodes_db_data_dir:
+"/mnt/data/db"`). The deploy roles create the directory and give it to the
+deployment user; the generated `.env` passes Podman's `:U`/`:Z` options, where
+`:U` hands it to the container user for services that do not run as root and
+`:Z` labels it for SELinux. Leave the value empty to keep the named volume. The
+path must not point inside a system directory. The complete list is in
+[Configuration § Volume locations](https://reisaraujo-miguel.github.io/runcodes/reference/configuration.html#ansible-volume-locations).
+
 ## Operating
 
 ```bash

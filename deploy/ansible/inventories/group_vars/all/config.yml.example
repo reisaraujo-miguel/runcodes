@@ -81,6 +81,50 @@ config_runcodes_backend_debug_mode: false
 # ---------------------------------------------------------------------------
 config_runcodes_deploy_user: "runcodes"
 config_runcodes_root: "/opt/runcodes"
+
+# ---------------------------------------------------------------------------
+# Volume locations (optional)
+# ---------------------------------------------------------------------------
+# Empty values keep the named Podman volume declared by each host's compose
+# file. Set an absolute path to bind-mount that volume instead, for example
+# after attaching a larger data disk.
+#
+# The deploy roles create the directory and give it to the deployment user, so
+# the path does not need to exist first. The generated .env then passes Podman's
+# :U and :Z options for that mount: :U hands ownership to the container user
+# inside the rootless user namespace (required by PostgreSQL, Caddy and most
+# telemetry services), and :Z relabels the path for SELinux. After the first
+# start a :U directory belongs to the rootless namespace; use `podman unshare`
+# (or sudo) for host-side access. The :Z-only volumes (Redis, SeaweedFS,
+# smtp4dev and Alloy) stay owned by the deployment user.
+#
+# Paths must be absolute subdirectories outside system directories (for example
+# /mnt/data/db, not /mnt or the deployment root) and must not contain ':', '$',
+# quotes or newlines. The disk must already be mounted when the playbook runs; a
+# missing mount is not detected and the directory is created on the root
+# filesystem. Leave a value empty on a host that should keep the named volume.
+
+# config_runcodes_db_data_dir: "/mnt/data/db"
+config_runcodes_db_data_dir: ""
+config_runcodes_redis_data_dir: ""
+config_runcodes_seaweed_data_dir: ""
+
+# config_runcodes_caddy_data_dir: "/mnt/data/caddy/data"
+config_runcodes_caddy_data_dir: ""
+config_runcodes_caddy_config_dir: ""
+config_runcodes_smtp4dev_data_dir: ""
+config_runcodes_edge_alloy_data_dir: ""
+
+config_runcodes_compute_alloy_data_dir: ""
+
+# config_runcodes_prometheus_data_dir: "/mnt/data/prometheus"
+config_runcodes_prometheus_data_dir: ""
+config_runcodes_alertmanager_data_dir: ""
+config_runcodes_loki_data_dir: ""
+config_runcodes_tempo_data_dir: ""
+config_runcodes_grafana_data_dir: ""
+config_runcodes_pyroscope_data_dir: ""
+
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------

@@ -1,4 +1,14 @@
 ---
+- name: Prepare the edge volume directories
+  ansible.builtin.include_role:
+    name: rc-volume-dirs
+  vars:
+    volume_dirs:
+      - "{{ runcodes_caddy_data_dir }}"
+      - "{{ runcodes_caddy_config_dir }}"
+      - "{{ runcodes_smtp4dev_data_dir }}"
+      - "{{ runcodes_edge_alloy_data_dir }}"
+
 - name: Render the edge host environment file
   ansible.builtin.template:
     src: env.j2
