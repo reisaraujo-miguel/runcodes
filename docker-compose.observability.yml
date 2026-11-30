@@ -107,7 +107,11 @@ services:
     volumes:
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/prometheus/rules:/etc/prometheus/rules:ro
-      - prometheus-data:/prometheus
+      # Optional volume location. Set RUNCODES_PROMETHEUS_DATA_DIR in .env and
+      # (for this source-build stack) RUNCODES_PROMETHEUS_DATA_OPTS=:U,Z;
+      # deploy/compose/deploy.sh derives the opts variable automatically.
+      # Unset both to keep the named volume.
+      - "${RUNCODES_PROMETHEUS_DATA_DIR:-prometheus-data}:/prometheus${RUNCODES_PROMETHEUS_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 1g
@@ -138,7 +142,7 @@ services:
       - "${ALERTMANAGER_CONFIG_FILE:-./observability/alertmanager/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro"
       - ${RUNCODES_OBSERVABILITY_STATE:-./.observability}/alertmanager_webhook_url:/etc/alertmanager/secrets/webhook_url:ro
       - ${RUNCODES_OBSERVABILITY_STATE:-./.observability}/alertmanager_gmail_app_password:/etc/alertmanager/secrets/gmail_app_password:ro
-      - alertmanager-data:/alertmanager
+      - "${RUNCODES_ALERTMANAGER_DATA_DIR:-alertmanager-data}:/alertmanager${RUNCODES_ALERTMANAGER_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 128m
@@ -175,7 +179,7 @@ services:
       - "${OBSERVABILITY_BIND_ADDRESS:-127.0.0.1}:${LOKI_PORT:-3100}:3100"
     volumes:
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/loki/loki.yaml:/etc/loki/loki.yaml:ro
-      - loki-data:/loki
+      - "${RUNCODES_LOKI_DATA_DIR:-loki-data}:/loki${RUNCODES_LOKI_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 512m
@@ -191,7 +195,7 @@ services:
       - "${OBSERVABILITY_BIND_ADDRESS:-127.0.0.1}:${TEMPO_PORT:-3200}:3200"
     volumes:
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
-      - tempo-data:/var/tempo
+      - "${RUNCODES_TEMPO_DATA_DIR:-tempo-data}:/var/tempo${RUNCODES_TEMPO_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 512m
@@ -219,7 +223,7 @@ services:
       - "${OBSERVABILITY_BIND_ADDRESS:-127.0.0.1}:${PYROSCOPE_PORT:-4040}:4040"
     volumes:
       - ${PYROSCOPE_CONFIG_FILE:-./observability/pyroscope/config.yaml}:/etc/pyroscope/config.yaml:ro
-      - pyroscope-data:/data
+      - "${RUNCODES_PYROSCOPE_DATA_DIR:-pyroscope-data}:/data${RUNCODES_PYROSCOPE_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 512m
@@ -239,7 +243,7 @@ services:
       - "${OBSERVABILITY_BIND_ADDRESS:-127.0.0.1}:${ALLOY_PORT:-12345}:12345"
     volumes:
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/alloy/config.alloy:/etc/alloy/config.alloy:ro
-      - alloy-data:/var/lib/alloy/data
+      - "${RUNCODES_ALLOY_DATA_DIR:-alloy-data}:/var/lib/alloy/data${RUNCODES_ALLOY_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 256m
@@ -283,7 +287,7 @@ services:
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/grafana/provisioning:/etc/grafana/provisioning:ro
       - ${RUNCODES_OBSERVABILITY_DIR:-./observability}/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - ${RUNCODES_OBSERVABILITY_STATE:-./.observability}/grafana_admin_password:/run/secrets/grafana_admin_password:ro
-      - grafana-data:/var/lib/grafana
+      - "${RUNCODES_GRAFANA_DATA_DIR:-grafana-data}:/var/lib/grafana${RUNCODES_GRAFANA_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 512m

@@ -48,6 +48,188 @@ die() {
   exit 1
 }
 
+# Persistent-volume locations. Empty means "use the named volume declared in
+# the Compose file"; a non-empty value replaces it with a bind mount at that
+# host directory. The names match the variables read by the Compose files.
+core_volume_dirs=(
+  RUNCODES_CADDY_DATA_DIR
+  RUNCODES_CADDY_CONFIG_DIR
+  RUNCODES_DB_DATA_DIR
+  RUNCODES_SMTP4DEV_DATA_DIR
+  RUNCODES_REDIS_DATA_DIR
+  RUNCODES_SEAWEED_DATA_DIR
+  RUNCODES_SEAWEED_CONFIG_DIR
+)
+observability_volume_dirs=(
+  RUNCODES_PROMETHEUS_DATA_DIR
+  RUNCODES_ALERTMANAGER_DATA_DIR
+  RUNCODES_LOKI_DATA_DIR
+  RUNCODES_TEMPO_DATA_DIR
+  RUNCODES_PYROSCOPE_DATA_DIR
+  RUNCODES_GRAFANA_DATA_DIR
+  RUNCODES_ALLOY_DATA_DIR
+)
+docker_volume_warning_shown=0
+
+# Podman's :U (chown to the container user) and :Z (SELinux relabel) are only
+# wanted for a bind mount, not for the default named volumes. podman-compose
+# 1.0.x (Debian 12/Ubuntu 22.04) does not implement Compose's ${VAR:+...}, so
+# the suffix travels in a separate *_OPTS variable instead of being appended by
+# the Compose file. deploy.sh and the Ansible env templates set it.
+volume_mount_opts() {
+  case "$1" in
+    RUNCODES_CADDY_DATA_DIR | RUNCODES_CADDY_CONFIG_DIR | RUNCODES_DB_DATA_DIR | \
+      RUNCODES_PROMETHEUS_DATA_DIR | RUNCODES_ALERTMANAGER_DATA_DIR | \
+      RUNCODES_LOKI_DATA_DIR | RUNCODES_TEMPO_DATA_DIR | \
+      RUNCODES_PYROSCOPE_DATA_DIR | RUNCODES_GRAFANA_DATA_DIR)
+      printf ':Z,U'
+      ;;
+    RUNCODES_SEAWEED_CONFIG_DIR)
+      # Shared by seaweed-s3-init and seaweed, so both need one common label.
+      printf ':z'
+      ;;
+    *)
+      # Redis, SeaweedFS, smtp4dev and Alloy run as root inside the rootless
+      # namespace; only the SELinux label is needed.
+      printf ':Z'
+      ;;
+  esac
+}
+
+# Docker Compose has no :U. Strip it there so older Compose versions do not
+# reject an option they do not know; the :Z label is still applied.
+volume_mount_opts_for_engine() {
+  local opts
+  opts="$(volume_mount_opts "$1")"
+  if [[ "${engine:-}" == "docker" ]]; then
+    opts="${opts//U,/}"
+    opts="${opts//,U/}"
+    opts="${opts//U/}"
+  fi
+  printf '%s' "$opts"
+}
+
+# True when the directory is owned by a subordinate UID of this user. Podman's
+# :U option chowns a bind-mount source to the container's user inside the
+# rootless namespace, so after the first start the deployment user is no longer
+# the owner and cannot read it directly. That is expected, not an error.
+owned_by_rootless_namespace() {
+  local dir="$1" owner name start count
+  owner="$(stat -c '%u' -- "$dir" 2>/dev/null)" || return 1
+  [[ -r /etc/subuid ]] || return 1
+  while IFS=: read -r name start count; do
+    [[ -n "$name" && "$name" != \#* ]] || continue
+    if [[ "$name" == "$(id -un)" || "$name" == "$(id -u)" ]]; then
+      if ((owner >= start && owner < start + count)); then
+        return 0
+      fi
+    fi
+  done </etc/subuid
+  return 1
+}
+
+# Set the per-volume mount options from the configured paths. This happens for
+# every action, including `config` and `down`, so Compose always sees the same
+# bind-mount suffixes. It does not create or validate the directories;
+# prepare_volume_dirs does that before a start.
+set_volume_opts() {
+  local var opts_var dir
+  for var in "${core_volume_dirs[@]}" "${observability_volume_dirs[@]}"; do
+    opts_var="${var%_DIR}_OPTS"
+    dir="${!var:-}"
+    if [[ -n "$dir" ]]; then
+      export "$opts_var=$(volume_mount_opts_for_engine "$var")"
+    else
+      unset "$opts_var" 2>/dev/null || true
+    fi
+  done
+}
+
+# Create and validate the configured bind-mount directories before Compose
+# starts. A missing source is fatal for Podman (it refuses to create bind-mount
+# sources), and a directory the deployment user cannot traverse fails later as
+# an opaque mount error. Relative paths are resolved against this directory,
+# which is also the Compose project directory.
+prepare_volume_dirs() {
+  local var opts_var dir resolved created
+  for var in "$@"; do
+    opts_var="${var%_DIR}_OPTS"
+    dir="${!var:-}"
+    if [[ -z "$dir" ]]; then
+      unset "$opts_var" 2>/dev/null || true
+      continue
+    fi
+    created=0
+
+    case "$dir" in
+      "~") dir="$HOME" ;;
+      "~/"*) dir="$HOME/${dir#\~/}" ;;
+      /*) ;;
+      ./* | ../*) dir="$script_dir/$dir" ;;
+      *)
+        die "$var must be an absolute host path or start with ./ or ../ (got '$dir'); leave it unset to use the named volume"
+        ;;
+    esac
+    [[ "$dir" != "/" ]] || die "$var must not point at the host root"
+    case "$dir" in
+      *:*)
+        die "$var must not contain ':' because Compose parses the mount as source:target:options (got '$dir')"
+        ;;
+    esac
+    [[ "$dir" != *$'\n'* && "$dir" != *$'\r'* ]] ||
+      die "$var must not contain a newline"
+    [[ "$dir" =~ ^/[^/]+/.+ ]] || die \
+      "$var must point at a subdirectory (for example /mnt/data/db), not a top-level directory"
+
+    if [[ ! -d "$dir" ]]; then
+      mkdir -p -- "$dir" 2>/dev/null || die \
+        "$var points at $dir, but $(id -un) cannot create it. Create it as $(id -un) (for example: sudo install -d -o $(id -u) -g $(id -g) -m 0750 '$dir') or choose another path"
+      created=1
+    fi
+    resolved="$(realpath -m -- "$dir" 2>/dev/null || printf '%s' "$dir")"
+    [[ "$resolved" != "/" ]] || die "$var must not point at the host root"
+    [[ "$resolved" != "${HOME:-}" ]] || die "$var must not point at the home directory"
+    [[ "$resolved" =~ ^/[^/]+/.+ ]] || die \
+      "$var must resolve to a subdirectory (for example /mnt/data/db), not a top-level directory"
+    [[ "$resolved" != "$script_dir" ]] || die "$var must not point at the deployment directory itself"
+    [[ "$script_dir" != "$resolved"/* ]] || die \
+      "$var must not point at a parent of the deployment directory"
+    [[ -d "$resolved" ]] || die "$var points at $resolved, which is not a directory"
+
+    # Restore owner access on a directory this user still owns. A directory
+    # created here gets a private mode; existing directories keep theirs apart
+    # from the owner bits, and read-only mounts are not silently chmod-ed.
+    if [[ -O "$resolved" ]]; then
+      if [[ "$created" == "1" ]]; then
+        chmod 0750 -- "$resolved" 2>/dev/null || die \
+          "$var points at $resolved, but $(id -un) cannot set its mode"
+      else
+        chmod u+rwx -- "$resolved" 2>/dev/null || die \
+          "$var points at $resolved, but $(id -un) cannot make it writable"
+      fi
+    fi
+
+    if [[ ! -r "$resolved" || ! -w "$resolved" || ! -x "$resolved" ]]; then
+      owned_by_rootless_namespace "$resolved" || die \
+        "$var points at $resolved, but $(id -un) cannot read, write and traverse it. Create it with that owner (for example: sudo chown -R $(id -u):$(id -g) '$resolved') or choose another path"
+      printf 'deploy.sh: %s is owned by the rootless namespace (Podman :U); use podman unshare to access it\n' \
+        "$resolved" >&2
+    fi
+
+    export "$var=$resolved"
+    export "$opts_var=$(volume_mount_opts_for_engine "$var")"
+    printf 'deploy.sh: %s -> %s\n' "$var" "$resolved" >&2
+
+    # The :U option set above is Podman-only. Docker does not provide it, so a
+    # non-root image cannot use a bind mount whose directory is only writable by
+    # the deployment user.
+    if [[ "${engine:-}" == "docker" && "$docker_volume_warning_shown" == "0" ]]; then
+      printf 'deploy.sh: warning: Docker does not provide Podman :U ownership mapping; configured volume directories must already be writable by the container user. Podman rootless is the supported path for custom volume locations.\n' >&2
+      docker_volume_warning_shown=1
+    fi
+  done
+}
+
 engine="${requested_engine:-${CONTAINER_ENGINE:-auto}}"
 engine="$(printf '%s' "$engine" | tr '[:upper:]' '[:lower:]')"
 
@@ -252,10 +434,15 @@ resolve_lifecycle_compose() {
   fi
 }
 
+set_volume_opts
 case "$action" in
   up)
     require_podman_socket
     require_linger
+    prepare_volume_dirs "${core_volume_dirs[@]}"
+    if with_observability; then
+      prepare_volume_dirs "${observability_volume_dirs[@]}"
+    fi
     resolve_lifecycle_compose
     # The installed unit starts the images the host already has: a boot must not
     # depend on the registry or on the pull credentials still being valid.
@@ -277,6 +464,7 @@ case "$action" in
   observability | observability-up)
     require_podman_socket
     require_linger
+    prepare_volume_dirs "${core_volume_dirs[@]}" "${observability_volume_dirs[@]}"
     resolve_observability
     init_observability_secrets
     "${observability_compose[@]}" pull
@@ -298,6 +486,10 @@ case "$action" in
     shift
     (($# > 0)) || die \
       "recreate needs at least one service, for example: ./deploy.sh recreate alertmanager"
+    prepare_volume_dirs "${core_volume_dirs[@]}"
+    if observability_available; then
+      prepare_volume_dirs "${observability_volume_dirs[@]}"
+    fi
     if observability_available; then
       resolve_observability
       services_compose=("${observability_compose[@]}")
@@ -356,6 +548,10 @@ case "$action" in
         "the observability overlay or its configuration is not available; run this from a repository checkout (or set RUNCODES_OBSERVABILITY_DIR) before installing a unit that owns the telemetry stack"
       resolve_observability
       init_observability_secrets
+    fi
+    prepare_volume_dirs "${core_volume_dirs[@]}"
+    if [[ "$with_obs" == "1" ]]; then
+      prepare_volume_dirs "${observability_volume_dirs[@]}"
     fi
     # The unit starts with RUNCODES_SKIP_PULL=1 so a boot never waits on (or
     # fails because of) the registry. Make sure the images exist now, while an
@@ -453,6 +649,8 @@ Environment:
   CONTAINER_ENGINE                Compose engine: auto (default; Podman first), podman, docker
   ENV_FILE                        environment file to read (default: ./.env)
   PODMAN_SOCKET                   rootless Podman socket used by the judge
+  RUNCODES_*_DATA_DIR             optional host directory for a persistent volume;
+                                  deploy.sh creates it before start (see .env.example)
   RUNCODES_SKIP_PULL              start the images already on the host (the unit sets it)
   RUNCODES_WITH_OBSERVABILITY     1 makes up/stop cover the telemetry overlay too
                                   (install-service --observability writes it)

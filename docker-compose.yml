@@ -2,6 +2,10 @@
 # one on the same machine; the defaults are inline in each mapping and listed in
 # .env.example. Only the frontend is published on every interface, the rest bind
 # to loopback.
+#
+# A persistent volume can be relocated to a host directory with
+# RUNCODES_*_DATA_DIR and the matching RUNCODES_*_DATA_OPTS; see .env.example.
+# This stack does not create the directories or derive the options.
 services:
   # Caddy: serves the SPA and reverse-proxies /api/* to the backend, so the API
   # is same-origin (no CORS, no build-time API URL). Point RUNCODES_DOMAIN at a
@@ -30,8 +34,8 @@ services:
       RUNCODES_DOMAIN: "${RUNCODES_DOMAIN:-:80}"
       BACKEND_UPSTREAM: "http://backend:8443"
     volumes:
-      - caddy_data:/data
-      - caddy_config:/config
+      - "${RUNCODES_CADDY_DATA_DIR:-caddy_data}:/data${RUNCODES_CADDY_DATA_OPTS:-}"
+      - "${RUNCODES_CADDY_CONFIG_DIR:-caddy_config}:/config${RUNCODES_CADDY_CONFIG_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -210,7 +214,7 @@ services:
       RUNCODES_DB_JUDGE_PASSWORD: "${RUNCODES_DB_JUDGE_PASSWORD:?RUNCODES_DB_JUDGE_PASSWORD must be set}"
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
     volumes:
-      - runcodes-db-vol:/var/lib/postgresql/
+      - "${RUNCODES_DB_DATA_DIR:-runcodes-db-vol}:/var/lib/postgresql/${RUNCODES_DB_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -230,7 +234,7 @@ services:
       ServerOptions__HostName: "smtp4dev"
     volumes:
       # Keep captured messages across restarts.
-      - smtp4dev-data:/smtp4dev
+      - "${RUNCODES_SMTP4DEV_DATA_DIR:-smtp4dev-data}:/smtp4dev${RUNCODES_SMTP4DEV_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -247,7 +251,7 @@ services:
     environment:
       TZ: "America/Sao_Paulo"
     volumes:
-      - runcodes-redis-vol:/data
+      - "${RUNCODES_REDIS_DATA_DIR:-runcodes-redis-vol}:/data${RUNCODES_REDIS_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -272,7 +276,9 @@ services:
       RUNCODES_S3_CREDENTIALS_KEY: "${RUNCODES_S3_CREDENTIALS_KEY:?RUNCODES_S3_CREDENTIALS_KEY must be set}"
       RUNCODES_S3_CREDENTIALS_SECRET: "${RUNCODES_S3_CREDENTIALS_SECRET:?RUNCODES_S3_CREDENTIALS_SECRET must be set}"
     volumes:
-      - seaweed-s3-config:/config
+      # Shared with the seaweed service below; :z keeps one SELinux label both
+      # containers can use.
+      - "${RUNCODES_SEAWEED_CONFIG_DIR:-seaweed-s3-config}:/config${RUNCODES_SEAWEED_CONFIG_OPTS:-}"
       - ./deploy/compose/seaweedfs-s3-init.sh:/init.sh:ro
     command:
       - /bin/sh
@@ -300,8 +306,8 @@ services:
       - -ip=seaweed
       - -ip.bind=0.0.0.0
     volumes:
-      - runcodes-seaweed-vol:/data
-      - seaweed-s3-config:/etc/seaweedfs
+      - "${RUNCODES_SEAWEED_DATA_DIR:-runcodes-seaweed-vol}:/data${RUNCODES_SEAWEED_DATA_OPTS:-}"
+      - "${RUNCODES_SEAWEED_CONFIG_DIR:-seaweed-s3-config}:/etc/seaweedfs${RUNCODES_SEAWEED_CONFIG_OPTS:-}"
     depends_on:
       seaweed-s3-init:
         condition: service_completed_successfully
