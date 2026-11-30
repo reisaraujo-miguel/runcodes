@@ -397,12 +397,17 @@ configured paths, so rootless Podman aligns ownership and SELinux labels; see
 | `RUNCODES_LOKI_DATA_DIR` | loki | `loki-data` |
 | `RUNCODES_TEMPO_DATA_DIR` | tempo | `tempo-data` |
 | `RUNCODES_PYROSCOPE_DATA_DIR` | pyroscope | `pyroscope-data` |
+| `RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR` | pyroscope | `pyroscope-compactor-data` |
+| `RUNCODES_PYROSCOPE_METASTORE_DATA_DIR` | pyroscope | `pyroscope-metastore-data` |
 | `RUNCODES_GRAFANA_DATA_DIR` | grafana | `grafana-data` |
 | `RUNCODES_ALLOY_DATA_DIR` | alloy | `alloy-data` |
 
 The telemetry rows are used by both the local overlay and
 `./deploy.sh observability`. The source-build stack does not create the
-directories; create them before `make observability-up`.
+directories; create them before `make observability-up`. The `*_OPTS` values
+depend on the Compose provider: only `podman-compose` applies `:U`; the Docker
+Compose provider silently drops it. See
+[Image-based Compose § Volume locations](../deployment/image-compose.md#volume-locations).
 
 ## Observability
 
@@ -509,6 +514,8 @@ or newlines.
 | `config_runcodes_tempo_data_dir` | observability | `tempo-data` |
 | `config_runcodes_grafana_data_dir` | observability | `grafana-data` |
 | `config_runcodes_pyroscope_data_dir` | observability | `pyroscope-data` |
+| `config_runcodes_pyroscope_compactor_data_dir` | observability | `pyroscope-compactor-data` |
+| `config_runcodes_pyroscope_metastore_data_dir` | observability | `pyroscope-metastore-data` |
 
 After the first start, a directory mounted with `:U` belongs to the rootless
 namespace; use `podman unshare` (or sudo) for host-side access. The `:Z`-only

@@ -201,7 +201,11 @@ PostgreSQL, `:Z` for Redis, SeaweedFS and smtp4dev, and `:z` for the SeaweedFS
 config shared by its two containers; the telemetry rows use `:Z,U`, or `:Z` for
 Alloy. This stack does not create the directories or derive the suffix; the
 image-based deployment's `deploy.sh` does both. Docker Compose ignores `:U`; with
-Docker the directory must already be writable by the container user. See
+Docker the directory must already be writable by the container user. The
+`:U` suffix is only applied by the `podman-compose` provider: if
+`podman compose version` reports Docker Compose, the directories keep the
+deployment user as owner and services that do not run as root cannot write to
+them — see the image-based guide for how to switch providers. See
 [Configuration § Volume locations](../reference/configuration.md#volume-locations).
 
 PostgreSQL:

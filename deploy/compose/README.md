@@ -186,6 +186,8 @@ named volume; for the `:U` mounts run the archive as root or through
 | `RUNCODES_LOKI_DATA_DIR` | loki | `loki-data` |
 | `RUNCODES_TEMPO_DATA_DIR` | tempo | `tempo-data` |
 | `RUNCODES_PYROSCOPE_DATA_DIR` | pyroscope | `pyroscope-data` |
+| `RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR` | pyroscope | `pyroscope-compactor-data` |
+| `RUNCODES_PYROSCOPE_METASTORE_DATA_DIR` | pyroscope | `pyroscope-metastore-data` |
 | `RUNCODES_GRAFANA_DATA_DIR` | grafana | `grafana-data` |
 | `RUNCODES_ALLOY_DATA_DIR` | alloy | `alloy-data` |
 
@@ -227,6 +229,49 @@ in `.env`.
 The judge still needs a rootless Podman socket with either engine, because it
 creates the runner containers through the Podman API.
 
+## Compose provider
+
+`podman compose` is a wrapper: it runs an external Compose provider. Use
+**`podman-compose`**, the provider shipped as `podman-compose` on Debian and
+Ubuntu. When the Docker Compose plugin is installed, the wrapper may select it
+instead, and the two are not equivalent:
+
+- Docker Compose **silently drops Podman's `:U`** mount option. Relocated
+  volume directories are not chowned to the container user, so services that do
+  not run as root (PostgreSQL, Caddy, Pyroscope, Prometheus, Alertmanager,
+  Loki, Tempo and Grafana) cannot write to them.
+- Its anonymous-volume bookkeeping after a recreate differs; a stale anonymous
+  volume can block `up` with
+  `.../containers/storage/volumes/<id>/_data: no such file or directory`.
+- This stack is written and tested for podman-compose: the `*_OPTS` variables
+  exist because podman-compose 1.0.x does not implement Compose's
+  `${VAR:+...}`, and the four-machine Ansible deployment installs
+  `podman-compose` for the same reason.
+
+Check the provider and switch to podman-compose:
+
+```bash
+podman compose version        # "Docker Compose version …" means the wrong provider
+command -v podman-compose || sudo apt install -y podman-compose
+
+./deploy.sh down              # stop with the current provider first
+PODMAN_COMPOSE_PROVIDER="$(command -v podman-compose)" ./deploy.sh up
+```
+
+To make the choice permanent, put it in `~/.config/containers/containers.conf`:
+
+```toml
+[engine]
+compose_providers = ["podman-compose"]
+```
+
+`deploy.sh` prints the detected provider (`using podman compose (provider: …)`)
+and warns when a relocated volume is configured under the Docker Compose
+provider. Stop the stack before switching: the implementations name containers
+differently (`runcodes-<service>-1` vs `runcodes_<service>_1`), so old
+containers would keep the ports. Also run `./deploy.sh down` when moving a
+stack between providers, not just `up` with the new provider.
+
 ## Image settings
 
 ```bash
@@ -256,7 +301,7 @@ Runner images (pulled by the judge):
 
 ## Requirements
 
-- Podman with a Compose provider (default), or Docker Engine with Compose v2.
+- Podman with the `podman-compose` provider (default), or Docker Engine with Compose v2.
 - Rootless Podman on the host with `podman.socket` started. The judge needs the
   socket even when Compose runs on Docker.
 - `RUNCODES_EXEC_DIR` on a filesystem shared with the Podman service.
