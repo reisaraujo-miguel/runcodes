@@ -9,6 +9,13 @@
 # Compose can run on Podman (the default) or Docker. CONTAINER_ENGINE selects
 # the engine; "auto" prefers Podman and falls back to Docker.
 #
+# With Podman, `podman compose` is a wrapper around an external Compose
+# provider. This deployment needs podman-compose: the Docker Compose provider
+# silently drops Podman's :U volume option, so relocated bind mounts are not
+# chowned to the container user and services that do not run as root cannot
+# write to them. deploy.sh detects the provider, prints it and warns when a
+# relocated volume is configured; see README.md for how to select it.
+#
 # The observability stack is opt-in: `./deploy.sh observability` adds the
 # repository-root docker-compose.observability.yml overlay together with the
 # telemetry configuration in observability/. Those assets live in the checkout,
@@ -66,10 +73,12 @@ observability_volume_dirs=(
   RUNCODES_LOKI_DATA_DIR
   RUNCODES_TEMPO_DATA_DIR
   RUNCODES_PYROSCOPE_DATA_DIR
+  RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR
+  RUNCODES_PYROSCOPE_METASTORE_DATA_DIR
   RUNCODES_GRAFANA_DATA_DIR
   RUNCODES_ALLOY_DATA_DIR
 )
-docker_volume_warning_shown=0
+volume_warning_shown=0
 
 # Podman's :U (chown to the container user) and :Z (SELinux relabel) are only
 # wanted for a bind mount, not for the default named volumes. podman-compose
@@ -81,7 +90,8 @@ volume_mount_opts() {
     RUNCODES_CADDY_DATA_DIR | RUNCODES_CADDY_CONFIG_DIR | RUNCODES_DB_DATA_DIR | \
       RUNCODES_PROMETHEUS_DATA_DIR | RUNCODES_ALERTMANAGER_DATA_DIR | \
       RUNCODES_LOKI_DATA_DIR | RUNCODES_TEMPO_DATA_DIR | \
-      RUNCODES_PYROSCOPE_DATA_DIR | RUNCODES_GRAFANA_DATA_DIR)
+      RUNCODES_PYROSCOPE_DATA_DIR | RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR | \
+      RUNCODES_PYROSCOPE_METASTORE_DATA_DIR | RUNCODES_GRAFANA_DATA_DIR)
       printf ':Z,U'
       ;;
     RUNCODES_SEAWEED_CONFIG_DIR)
@@ -96,12 +106,20 @@ volume_mount_opts() {
   esac
 }
 
-# Docker Compose has no :U. Strip it there so older Compose versions do not
-# reject an option they do not know; the :Z label is still applied.
+# True when the engine can apply Podman's :U (chown the bind source to the
+# container user). Docker Compose -- as the engine or as podman's external
+# provider -- accepts the option but silently drops it, so the mount must
+# already be writable by the container user.
+has_volume_ownership_mapping() {
+  [[ "${engine:-}" != "docker" && "${compose_provider:-}" != "docker-compose" ]]
+}
+
+# Strip :U when the engine does not implement it, so the exported option string
+# matches what the mount will actually get; :Z is still passed through.
 volume_mount_opts_for_engine() {
   local opts
   opts="$(volume_mount_opts "$1")"
-  if [[ "${engine:-}" == "docker" ]]; then
+  if ! has_volume_ownership_mapping; then
     opts="${opts//U,/}"
     opts="${opts//,U/}"
     opts="${opts//U/}"
@@ -220,12 +238,17 @@ prepare_volume_dirs() {
     export "$opts_var=$(volume_mount_opts_for_engine "$var")"
     printf 'deploy.sh: %s -> %s\n' "$var" "$resolved" >&2
 
-    # The :U option set above is Podman-only. Docker does not provide it, so a
-    # non-root image cannot use a bind mount whose directory is only writable by
-    # the deployment user.
-    if [[ "${engine:-}" == "docker" && "$docker_volume_warning_shown" == "0" ]]; then
-      printf 'deploy.sh: warning: Docker does not provide Podman :U ownership mapping; configured volume directories must already be writable by the container user. Podman rootless is the supported path for custom volume locations.\n' >&2
-      docker_volume_warning_shown=1
+    # The :U option set above is Podman-only. Without it a non-root image cannot
+    # use a bind mount whose directory is only writable by the deployment user.
+    if ! has_volume_ownership_mapping && [[ "$volume_warning_shown" == "0" ]]; then
+      if [[ "$compose_provider" == "docker-compose" ]]; then
+        printf 'deploy.sh: warning: podman compose is using the Docker Compose provider, which silently drops Podman :U.\n' >&2
+        printf 'deploy.sh: warning: services that do not run as root cannot write to these directories until the provider is podman-compose.\n' >&2
+        printf 'deploy.sh: warning: install podman-compose and set PODMAN_COMPOSE_PROVIDER=podman-compose (see README.md), then recreate the stack.\n' >&2
+      else
+        printf 'deploy.sh: warning: Docker does not provide Podman :U ownership mapping; configured volume directories must already be writable by the container user. Podman rootless is the supported path for custom volume locations.\n' >&2
+      fi
+      volume_warning_shown=1
     fi
   done
 }
@@ -270,9 +293,26 @@ case "$engine" in
     ;;
 esac
 
+# `podman compose` is a wrapper around an external provider. The Docker Compose
+# provider is accepted by the wrapper but silently drops Podman's :U option, so
+# relocated bind mounts are not chowned to the container user. Record which
+# provider is in use so the mount options and the warning can match reality.
+compose_provider=""
+if [[ "$engine" == "podman" ]]; then
+  if ! compose_provider_version="$(podman compose version 2>/dev/null)"; then
+    # Leave the provider unknown: the mount options keep :U, as before.
+    compose_provider=""
+  elif [[ "$compose_provider_version" == *[Dd]ocker*[Cc]ompose* ]]; then
+    compose_provider="docker-compose"
+  else
+    compose_provider="podman-compose"
+  fi
+fi
+
 CONTAINER_ENGINE="$engine"
 export CONTAINER_ENGINE
-printf 'deploy.sh: using %s compose\n' "$engine" >&2
+printf 'deploy.sh: using %s compose%s\n' "$engine" \
+  "${compose_provider:+ (provider: $compose_provider)}" >&2
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-runcodes}"
 export RUNCODES_IMAGE_REGISTRY="${RUNCODES_IMAGE_REGISTRY:-ghcr.io}"
@@ -649,6 +689,8 @@ Environment:
   CONTAINER_ENGINE                Compose engine: auto (default; Podman first), podman, docker
   ENV_FILE                        environment file to read (default: ./.env)
   PODMAN_SOCKET                   rootless Podman socket used by the judge
+  PODMAN_COMPOSE_PROVIDER         provider used by 'podman compose'; podman-compose
+                                  is required for :U volume ownership (see README)
   RUNCODES_*_DATA_DIR             optional host directory for a persistent volume;
                                   deploy.sh creates it before start (see .env.example)
   RUNCODES_SKIP_PULL              start the images already on the host (the unit sets it)

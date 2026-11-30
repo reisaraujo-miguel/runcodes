@@ -256,7 +256,10 @@ another disk in this source-build stack, create the directories, then set both
 `:Z` for Alloy) in `.env`; see
 [Configuration § Volume locations](../reference/configuration.md#volume-locations).
 The image-based `deploy/compose/deploy.sh` derives the options and creates the
-directories automatically.
+directories automatically. The `:U` part requires the `podman-compose`
+provider: the Docker Compose provider silently drops it, so the telemetry
+services cannot write to the relocated directories. Check `podman compose
+version` before setting these; the image-based guide explains how to switch.
 
 ## Rebuilding after a telemetry change
 

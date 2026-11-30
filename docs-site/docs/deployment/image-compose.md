@@ -568,6 +568,17 @@ read it from the host. The `:Z`-only mounts (Redis, SeaweedFS, smtp4dev and
 Alloy) keep the deployment user as owner. With Docker, `deploy.sh` omits `:U`;
 the directory must already be writable by the container user.
 
+::: warning Use the podman-compose provider
+`podman compose` runs an external provider, and the Docker Compose plugin
+silently drops Podman's `:U`. With it the relocated directories are not chowned
+and the non-root services cannot write to them. Check with
+`podman compose version`: if it reports Docker Compose, install
+`podman-compose` and select it with `PODMAN_COMPOSE_PROVIDER` or
+`compose_providers` in `containers.conf` before using these variables. The
+[deployment README](https://github.com/reisaraujo-miguel/runcodes/blob/main/deploy/compose/README.md#compose-provider)
+has the full switch procedure.
+:::
+
 The path must be on a local filesystem that supports `chown`; rootless Podman on
 NFS or a root-squashed mount cannot apply `:U`. The disk must already be mounted
 when `deploy.sh` runs; a missing mount is not detected and the directory is

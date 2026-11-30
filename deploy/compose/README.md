@@ -186,6 +186,8 @@ named volume; for the `:U` mounts run the archive as root or through
 | `RUNCODES_LOKI_DATA_DIR` | loki | `loki-data` |
 | `RUNCODES_TEMPO_DATA_DIR` | tempo | `tempo-data` |
 | `RUNCODES_PYROSCOPE_DATA_DIR` | pyroscope | `pyroscope-data` |
+| `RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR` | pyroscope | `pyroscope-compactor-data` |
+| `RUNCODES_PYROSCOPE_METASTORE_DATA_DIR` | pyroscope | `pyroscope-metastore-data` |
 | `RUNCODES_GRAFANA_DATA_DIR` | grafana | `grafana-data` |
 | `RUNCODES_ALLOY_DATA_DIR` | alloy | `alloy-data` |
 
@@ -227,6 +229,105 @@ in `.env`.
 The judge still needs a rootless Podman socket with either engine, because it
 creates the runner containers through the Podman API.
 
+## Compose provider
+
+`podman compose` is a wrapper: it runs an external Compose provider. Use
+**`podman-compose`**, the provider shipped as `podman-compose` on Debian and
+Ubuntu. When the Docker Compose plugin is installed, the wrapper may select it
+instead, and the two are not equivalent:
+
+- Docker Compose **silently drops Podman's `:U`** mount option. Relocated
+  volume directories are not chowned to the container user, so services that do
+  not run as root (PostgreSQL, Caddy, Pyroscope, Prometheus, Alertmanager,
+  Loki, Tempo and Grafana) cannot write to them.
+- Its anonymous-volume bookkeeping after a recreate differs; a stale anonymous
+  volume can block `up` with
+  `.../containers/storage/volumes/<id>/_data: no such file or directory`.
+- This stack is written and tested for podman-compose: the `*_OPTS` variables
+  exist because podman-compose 1.0.x does not implement Compose's
+  `${VAR:+...}`, and the four-machine Ansible deployment installs
+  `podman-compose` for the same reason.
+
+Check the provider and switch to podman-compose:
+
+```bash
+podman compose version        # "Docker Compose version …" means the wrong provider
+command -v podman-compose || sudo apt install -y podman-compose
+
+./deploy.sh down              # stop with the current provider first
+PODMAN_COMPOSE_PROVIDER="$(command -v podman-compose)" ./deploy.sh up
+```
+
+To make the choice permanent, put it in `~/.config/containers/containers.conf`:
+
+```toml
+[engine]
+compose_providers = ["podman-compose"]
+```
+
+`deploy.sh` prints the detected provider (`using podman compose (provider: …)`)
+and warns when a relocated volume is configured under the Docker Compose
+provider. Stop the stack before switching: the implementations name containers
+differently (`runcodes-<service>-1` vs `runcodes_<service>_1`), so old
+containers would keep the ports. Also run `./deploy.sh down` when moving a
+stack between providers, not just `up` with the new provider.
+
+### Known issue: run-once dependencies (podman-compose up to 1.6.0)
+
+With podman-compose up to and including the current release (v1.6.0), `up` fails
+after creating the containers:
+
+```text
+ERRO[0000] Starting some container dependencies
+ERRO[0000] "the following dependencies of container … are not running: …: container state improper"
+Error: … starting some containers: internal libpod error
+```
+
+podman-compose puts every `depends_on` entry, including transitive ones, into
+`--requires=` at create time, and podman then requires all of them to be
+running. The run-once initialisation containers in this stack
+(`seaweed-s3-init`, `judge-exec-init`) exit by design, so a nested dependent
+(`judge` → `seaweed` → `seaweed-s3-init`) cannot start. This is
+[containers/podman-compose#1590](https://github.com/containers/podman-compose/issues/1590);
+the fix ([PR #1476](https://github.com/containers/podman-compose/pull/1476)) is
+merged but not in a released version yet.
+
+Run podman-compose from `main` until a release contains the fix:
+
+```bash
+python3 -c "import yaml, dotenv" || sudo apt install -y python3-yaml python3-dotenv
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/containers/podman-compose/main/podman_compose.py \
+  -o ~/.local/bin/podman-compose
+chmod +x ~/.local/bin/podman-compose
+~/.local/bin/podman-compose --version
+```
+
+Select it in `~/.config/containers/containers.conf` (use the absolute path so
+the systemd unit finds it too):
+
+```toml
+[engine]
+compose_providers = ["/home/<user>/.local/bin/podman-compose"]
+```
+
+`--requires` is stored in the existing containers, so recreate them before
+retrying. `./deploy.sh down` is enough when it completes; if it fails on
+network teardown, remove the containers directly and repeat until the list is
+empty:
+
+```bash
+for i in 1 2 3 4 5; do
+  names=$(podman ps -a --format '{{.Names}}' | grep -E '^runcodes[-_]' || true)
+  [ -z "$names" ] && break
+  echo "$names" | xargs -r podman rm -f || true
+done
+./deploy.sh observability
+```
+
+Replace the `~/.local/bin` snapshot with the distro package once a
+podman-compose release includes PR #1476.
+
 ## Image settings
 
 ```bash
@@ -256,7 +357,7 @@ Runner images (pulled by the judge):
 
 ## Requirements
 
-- Podman with a Compose provider (default), or Docker Engine with Compose v2.
+- Podman with the `podman-compose` provider (default), or Docker Engine with Compose v2.
 - Rootless Podman on the host with `podman.socket` started. The judge needs the
   socket even when Compose runs on Docker.
 - `RUNCODES_EXEC_DIR` on a filesystem shared with the Podman service.

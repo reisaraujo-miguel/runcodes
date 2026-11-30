@@ -223,7 +223,12 @@ services:
       - "${OBSERVABILITY_BIND_ADDRESS:-127.0.0.1}:${PYROSCOPE_PORT:-4040}:4040"
     volumes:
       - ${PYROSCOPE_CONFIG_FILE:-./observability/pyroscope/config.yaml}:/etc/pyroscope/config.yaml:ro
+      # The image declares three data directories. Map all of them, or the two
+      # extra ones become anonymous volumes: they are not backed up and a stale
+      # one can block a recreate with a missing mount source.
       - "${RUNCODES_PYROSCOPE_DATA_DIR:-pyroscope-data}:/data${RUNCODES_PYROSCOPE_DATA_OPTS:-}"
+      - "${RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR:-pyroscope-compactor-data}:/data-compactor${RUNCODES_PYROSCOPE_COMPACTOR_DATA_OPTS:-}"
+      - "${RUNCODES_PYROSCOPE_METASTORE_DATA_DIR:-pyroscope-metastore-data}:/data-metastore${RUNCODES_PYROSCOPE_METASTORE_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: 512m
@@ -385,4 +390,6 @@ volumes:
   tempo-data:
   grafana-data:
   pyroscope-data:
+  pyroscope-compactor-data:
+  pyroscope-metastore-data:
   alloy-data:

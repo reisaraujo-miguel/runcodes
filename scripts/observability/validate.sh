@@ -115,13 +115,20 @@ validation_volume_env=(
   RUNCODES_SEAWEED_CONFIG_OPTS=:z
   RUNCODES_PROMETHEUS_DATA_DIR=/srv/runcodes-validation/prometheus
   RUNCODES_PROMETHEUS_DATA_OPTS=:Z,U
+  RUNCODES_PYROSCOPE_DATA_DIR=/srv/runcodes-validation/pyroscope
+  RUNCODES_PYROSCOPE_DATA_OPTS=:Z,U
+  RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR=/srv/runcodes-validation/pyroscope-compactor
+  RUNCODES_PYROSCOPE_COMPACTOR_DATA_OPTS=:Z,U
+  RUNCODES_PYROSCOPE_METASTORE_DATA_DIR=/srv/runcodes-validation/pyroscope-metastore
+  RUNCODES_PYROSCOPE_METASTORE_DATA_OPTS=:Z,U
   RUNCODES_ALLOY_DATA_DIR=/srv/runcodes-validation/alloy
   RUNCODES_ALLOY_DATA_OPTS=:Z
 )
 
 assert_volume_locations() {
   local rendered="$1" stack="$2" path
-  for path in caddy db redis seaweed/config seaweed/data smtp4dev prometheus alloy; do
+  for path in caddy db redis seaweed/config seaweed/data smtp4dev prometheus \
+    pyroscope pyroscope-compactor pyroscope-metastore alloy; do
     grep -Fq "/srv/runcodes-validation/$path" <<<"$rendered" ||
       fail "$stack ignored the configured /srv/runcodes-validation/$path volume location"
   done

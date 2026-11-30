@@ -42,6 +42,8 @@
         - "{{ runcodes_tempo_data_dir }}"
         - "{{ runcodes_grafana_data_dir }}"
         - "{{ runcodes_pyroscope_data_dir }}"
+        - "{{ runcodes_pyroscope_compactor_data_dir }}"
+        - "{{ runcodes_pyroscope_metastore_data_dir }}"
       when: item | length > 0
 
     - name: Require exactly four machines, one per role
