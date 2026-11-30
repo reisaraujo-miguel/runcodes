@@ -1,7 +1,9 @@
 FROM debian:trixie-slim AS builder
 
 RUN apt-get update &&\
-    apt-get install -y --no-install-recommends build-essential cmake libboost-all-dev pkg-config ninja-build
+    apt-get install -y --no-install-recommends build-essential cmake libboost-all-dev pkg-config ninja-build &&\
+    apt-get clean &&\
+    rm -rf /var/lib/apt/lists/*
 
 RUN mkdir /build
 WORKDIR /build
