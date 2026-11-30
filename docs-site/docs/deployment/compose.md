@@ -265,8 +265,8 @@ podman compose logs -f --tail=100 judge
 podman compose logs -f backend
 podman compose restart backend
 
-# The backend and judge images have no shell (scratch), so inspect them from the
-# host instead of exec-ing into them:
+# The application images (frontend, backend and judge) have no shell (scratch),
+# so inspect them from the host instead of exec-ing into them:
 podman inspect -f '{{.Config.User}}' $(podman compose ps -q judge)   # 0:0
 podman inspect -f '{{range .Mounts}}{{.Destination}} <- {{.Source}}{{"\n"}}{{end}}' \
   $(podman compose ps -q judge)   # the podman socket must be a bind mount

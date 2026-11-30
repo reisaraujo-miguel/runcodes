@@ -4,6 +4,11 @@ The RunCodes single-page application: React 19, React Router, TypeScript, Vite,
 Tailwind CSS and CodeMirror, managed with Bun. Caddy serves the production build
 and proxies `/api/*` to the backend, so the browser uses one origin.
 
+The production image's runtime stage is `scratch`: it carries only the Caddy
+binary, the built SPA, the CA bundle, the Caddyfile and the writable `/data`,
+`/config` and `/tmp` directories. It has no shell, so use the Caddy logs and
+host-side inspection instead of a shell session in the container.
+
 **Full documentation:** [Frontend application](https://reisaraujo-miguel.github.io/runcodes/guide/frontend.html)
 
 ## Run
