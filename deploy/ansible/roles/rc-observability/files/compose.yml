@@ -154,6 +154,8 @@ services:
     volumes:
       - ../../config/observability/pyroscope.yaml:/etc/pyroscope/config.yaml:ro
       - "${RUNCODES_PYROSCOPE_DATA_DIR:-pyroscope-data}:/data${RUNCODES_PYROSCOPE_DATA_OPTS:-}"
+      - "${RUNCODES_PYROSCOPE_COMPACTOR_DATA_DIR:-pyroscope-compactor-data}:/data-compactor${RUNCODES_PYROSCOPE_COMPACTOR_DATA_OPTS:-}"
+      - "${RUNCODES_PYROSCOPE_METASTORE_DATA_DIR:-pyroscope-metastore-data}:/data-metastore${RUNCODES_PYROSCOPE_METASTORE_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${PYROSCOPE_MEM_LIMIT}
@@ -249,4 +251,6 @@ volumes:
   loki-data:
   tempo-data:
   pyroscope-data:
+  pyroscope-compactor-data:
+  pyroscope-metastore-data:
   grafana-data:

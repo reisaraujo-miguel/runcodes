@@ -124,6 +124,10 @@ config_runcodes_loki_data_dir: ""
 config_runcodes_tempo_data_dir: ""
 config_runcodes_grafana_data_dir: ""
 config_runcodes_pyroscope_data_dir: ""
+# Pyroscope keeps compactor and metastore state in their own directories. Set
+# all three to relocate the whole service; empty keeps a named volume for each.
+config_runcodes_pyroscope_compactor_data_dir: ""
+config_runcodes_pyroscope_metastore_data_dir: ""
 
 # ---------------------------------------------------------------------------
 # Application

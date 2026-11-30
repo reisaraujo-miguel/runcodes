@@ -53,6 +53,8 @@ runcodes_loki_data_dir: "{{ config_runcodes_loki_data_dir | default('', true) | 
 runcodes_tempo_data_dir: "{{ config_runcodes_tempo_data_dir | default('', true) | string }}"
 runcodes_grafana_data_dir: "{{ config_runcodes_grafana_data_dir | default('', true) | string }}"
 runcodes_pyroscope_data_dir: "{{ config_runcodes_pyroscope_data_dir | default('', true) | string }}"
+runcodes_pyroscope_compactor_data_dir: "{{ config_runcodes_pyroscope_compactor_data_dir | default('', true) | string }}"
+runcodes_pyroscope_metastore_data_dir: "{{ config_runcodes_pyroscope_metastore_data_dir | default('', true) | string }}"
 
 # Volume-path validation shared by preflight.yml (controller-side early check)
 # and the rc-volume-dirs role (per-host check before anything is created), so

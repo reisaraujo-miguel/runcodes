@@ -10,6 +10,8 @@
       - "{{ runcodes_tempo_data_dir }}"
       - "{{ runcodes_grafana_data_dir }}"
       - "{{ runcodes_pyroscope_data_dir }}"
+      - "{{ runcodes_pyroscope_compactor_data_dir }}"
+      - "{{ runcodes_pyroscope_metastore_data_dir }}"
 
 - name: Validate the Alertmanager Gmail notification settings
   ansible.builtin.assert:
