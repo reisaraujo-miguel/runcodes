@@ -147,6 +147,7 @@ The most important settings:
 | `config_runcodes_runner_languages` | languages to pre-pull; matches `runners/` |
 | `config_runcodes_domain` / `_public_url` | hostname and HTTPS origin |
 | `config_runcodes_backend_debug_mode` | only for HTTP-only labs; makes the cookie non-Secure |
+| `config_runcodes_*_data_dir` | optional bind-mount locations for persistent volumes; empty keeps the named volumes (see [Configuration § Volume locations](../reference/configuration.md#ansible-volume-locations)) |
 | `config_runcodes_judge_*` | concurrency, execution directory, timeouts, cgroup limits |
 | `config_runcodes_otel_*` | sampler and metric export interval |
 | `config_runcodes_prometheus_retention_*`, `_tempo_retention_hours` | retention |

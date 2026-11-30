@@ -138,6 +138,15 @@ started with `-volume.max` volumes of `-master.volumeSizeLimitMB` each (100 ×
 | `smtp4dev-data` | caught mail | no (not important) |
 | `./exec` | judge workspaces | yes |
 
+Any named volume in the Compose deployments can be bind-mounted from a host
+directory instead, for example to use a larger data disk. Set the matching
+`RUNCODES_*_DATA_DIR` (Compose) or `config_runcodes_*_data_dir` (Ansible)
+variable; empty keeps the named volume. The source-build stack also needs the
+matching `RUNCODES_*_DATA_OPTS` suffix (`:Z,U` for Caddy and PostgreSQL, `:Z`
+for Redis, SeaweedFS, smtp4dev and Alloy, `:z` for the shared SeaweedFS config),
+because it does not run `deploy/compose/deploy.sh`. See
+[Configuration § Volume locations](./configuration.md#volume-locations).
+
 ### Four-machine deployment
 
 | Data | Location | Backup |

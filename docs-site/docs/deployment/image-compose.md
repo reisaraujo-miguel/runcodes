@@ -539,6 +539,44 @@ Back up PostgreSQL and SeaweedFS together. See
 [Ansible operations § Backups](../deployment/ansible-operations.md#backups-and-restore)
 for the commands and the restore order.
 
+### Volume locations
+
+Every volume above can live on another disk. Set the matching
+`RUNCODES_*_DATA_DIR` in `deploy/compose/.env` to an absolute host
+subdirectory (not the mount root):
+
+```bash
+RUNCODES_DB_DATA_DIR=/mnt/data/db
+RUNCODES_SEAWEED_DATA_DIR=/mnt/data/seaweed/data
+RUNCODES_PROMETHEUS_DATA_DIR=/mnt/data/prometheus
+```
+
+`deploy.sh` creates the directory before starting Compose; a relative path is
+resolved against `deploy/compose/`. The variable names are listed in
+`deploy/compose/.env.example` and in
+[Configuration § Image-based Compose](../reference/configuration.md#image-based-compose).
+The observability stack uses the same variables as the local overlay
+(`RUNCODES_PROMETHEUS_DATA_DIR`, `RUNCODES_LOKI_DATA_DIR`, and so on).
+
+When a path is set, `deploy.sh` passes Podman's `:U` and `:Z` options for that
+mount. `:U` gives the directory to the container's user inside the rootless user
+namespace, which is required because PostgreSQL, Caddy, Prometheus,
+Alertmanager, Loki, Tempo, Pyroscope and Grafana run as non-root users; `:Z`
+relabels the path for SELinux. For the `:U` mounts this changes the host
+directory's ownership: after the first start, use `podman unshare` (or sudo) to
+read it from the host. The `:Z`-only mounts (Redis, SeaweedFS, smtp4dev and
+Alloy) keep the deployment user as owner. With Docker, `deploy.sh` omits `:U`;
+the directory must already be writable by the container user.
+
+The path must be on a local filesystem that supports `chown`; rootless Podman on
+NFS or a root-squashed mount cannot apply `:U`. The disk must already be mounted
+when `deploy.sh` runs; a missing mount is not detected and the directory is
+created on the root filesystem. When a volume is a bind mount, back up that host
+directory instead of the named volume; for the `:U` mounts run the archive as
+root or through `podman unshare`. To move an existing volume, stop
+the stack, archive the named volume (`podman volume ls` shows its exact name),
+restore it into the new directory, then set the variable and start the stack.
+
 ### Upgrade
 
 1. Take a database and object-store backup.
