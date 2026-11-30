@@ -148,6 +148,71 @@ fails with `not a directory`.
 
 `down` removes the telemetry containers too; `up` never starts them.
 
+## Volume locations
+
+Every stateful service uses a named volume by default. To keep one on another
+disk, set the matching variable in `.env` to a host subdirectory (not the
+mount root):
+
+```bash
+RUNCODES_DB_DATA_DIR=/mnt/data/db
+RUNCODES_SEAWEED_DATA_DIR=/mnt/data/seaweed
+RUNCODES_PROMETHEUS_DATA_DIR=/mnt/data/prometheus
+```
+
+`./deploy.sh up`, `./deploy.sh observability` and
+`./deploy.sh install-service` create the configured directories for the stack
+they start (`up` and `install-service` prepare the telemetry directories only
+when the unit owns the telemetry stack) and apply the ownership and SELinux
+options; a relative path is resolved against this directory. A bare
+`podman compose up` does not apply that handling. The directory must be on a
+local filesystem that supports `chown`, and the disk must already be mounted: a
+missing mount is not detected and the directory is created on the root
+filesystem. Back up a relocated volume from its host directory, not from the
+named volume; for the `:U` mounts run the archive as root or through
+`podman unshare`.
+
+| Variable | Service | Default volume |
+| --- | --- | --- |
+| `RUNCODES_CADDY_DATA_DIR` | frontend | `caddy_data` |
+| `RUNCODES_CADDY_CONFIG_DIR` | frontend | `caddy_config` |
+| `RUNCODES_DB_DATA_DIR` | database | `runcodes-db-vol` |
+| `RUNCODES_SMTP4DEV_DATA_DIR` | smtp4dev | `smtp4dev-data` |
+| `RUNCODES_REDIS_DATA_DIR` | redis | `runcodes-redis-vol` |
+| `RUNCODES_SEAWEED_DATA_DIR` | seaweed | `runcodes-seaweed-vol` |
+| `RUNCODES_SEAWEED_CONFIG_DIR` | seaweed + init | `seaweed-s3-config` |
+| `RUNCODES_PROMETHEUS_DATA_DIR` | prometheus | `prometheus-data` |
+| `RUNCODES_ALERTMANAGER_DATA_DIR` | alertmanager | `alertmanager-data` |
+| `RUNCODES_LOKI_DATA_DIR` | loki | `loki-data` |
+| `RUNCODES_TEMPO_DATA_DIR` | tempo | `tempo-data` |
+| `RUNCODES_PYROSCOPE_DATA_DIR` | pyroscope | `pyroscope-data` |
+| `RUNCODES_GRAFANA_DATA_DIR` | grafana | `grafana-data` |
+| `RUNCODES_ALLOY_DATA_DIR` | alloy | `alloy-data` |
+
+The judge execution directory is not a named volume; it is already configured
+with `RUNCODES_EXEC_DIR` in `.env`. The telemetry rows (Prometheus through
+Alloy) are used by `./deploy.sh observability` and by a unit installed with
+`--observability`.
+
+`deploy.sh` sets an internal `*_OPTS` variable to Podman's `:U` and `:Z`
+options when a path is configured. `:U` gives the directory to the user the
+image runs as inside the rootless user namespace (PostgreSQL, Caddy, Prometheus,
+Alertmanager, Loki, Tempo, Pyroscope and Grafana do not run as root); `:Z`
+labels it for SELinux. The `:U` mounts change the host directory's ownership:
+after the first start it belongs to the rootless namespace, so use
+`podman unshare` (or sudo) to read it from the host. The `:Z`-only mounts
+(Redis, SeaweedFS, smtp4dev and Alloy) keep the deployment user as owner. The
+seaweed S3 configuration uses `:z` because both the init container and
+SeaweedFS mount it.
+
+With Docker, `deploy.sh` omits `:U` (Docker has no equivalent). The configured
+directory must already be writable by the container's user; rootless Podman is
+the supported path for custom volume locations.
+
+To move an existing named volume, stop the stack, archive the volume shown by
+`podman volume ls`, restore it into the new directory, then set the variable and
+start the stack. `:U` fixes the ownership on the first start.
+
 ## Compose engine
 
 `CONTAINER_ENGINE` selects the engine. An environment value overrides the value

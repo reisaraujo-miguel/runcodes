@@ -48,7 +48,8 @@ services:
     volumes:
       - ../../config/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../../config/observability/rules:/etc/prometheus/rules:ro
-      - prometheus-data:/prometheus
+      # Optional bind mount; see config_runcodes_prometheus_data_dir.
+      - "${RUNCODES_PROMETHEUS_DATA_DIR:-prometheus-data}:/prometheus${RUNCODES_PROMETHEUS_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${PROMETHEUS_MEM_LIMIT}
@@ -73,7 +74,7 @@ services:
       - ../../config/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ../../secrets/alertmanager_webhook_url:/etc/alertmanager/secrets/webhook_url:ro
       - ../../secrets/alertmanager_gmail_app_password:/etc/alertmanager/secrets/gmail_app_password:ro
-      - alertmanager-data:/alertmanager
+      - "${RUNCODES_ALERTMANAGER_DATA_DIR:-alertmanager-data}:/alertmanager${RUNCODES_ALERTMANAGER_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${ALERTMANAGER_MEM_LIMIT}
@@ -112,7 +113,7 @@ services:
       - "${PRIVATE_IP}:3100:3100"
     volumes:
       - ../../config/observability/loki.yaml:/etc/loki/loki.yaml:ro
-      - loki-data:/loki
+      - "${RUNCODES_LOKI_DATA_DIR:-loki-data}:/loki${RUNCODES_LOKI_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${LOKI_MEM_LIMIT}
@@ -129,7 +130,7 @@ services:
       - "${PRIVATE_IP}:3200:3200"
     volumes:
       - ../../config/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
-      - tempo-data:/var/tempo
+      - "${RUNCODES_TEMPO_DATA_DIR:-tempo-data}:/var/tempo${RUNCODES_TEMPO_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${TEMPO_MEM_LIMIT}
@@ -152,7 +153,7 @@ services:
       - "${PRIVATE_IP}:4040:4040"
     volumes:
       - ../../config/observability/pyroscope.yaml:/etc/pyroscope/config.yaml:ro
-      - pyroscope-data:/data
+      - "${RUNCODES_PYROSCOPE_DATA_DIR:-pyroscope-data}:/data${RUNCODES_PYROSCOPE_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${PYROSCOPE_MEM_LIMIT}
@@ -186,7 +187,7 @@ services:
       - ../../config/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ../../config/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - ../../secrets/grafana_admin_password:/run/secrets/grafana_admin_password:ro
-      - grafana-data:/var/lib/grafana
+      - "${RUNCODES_GRAFANA_DATA_DIR:-grafana-data}:/var/lib/grafana${RUNCODES_GRAFANA_DATA_OPTS:-}"
     security_opt:
       - label=disable
     mem_limit: ${GRAFANA_MEM_LIMIT}

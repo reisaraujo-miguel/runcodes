@@ -247,7 +247,16 @@ FORCE=1 make observability-destroy
 
 `observability-destroy` never touches the application database or SeaweedFS
 volumes. It removes Prometheus, Loki, Tempo, Grafana, Alertmanager, Pyroscope
-and Alloy data.
+and Alloy data. A telemetry volume relocated to a host directory is left in
+place; remove that directory yourself.
+
+The telemetry volumes live under Podman's storage by default. To keep them on
+another disk in this source-build stack, create the directories, then set both
+`RUNCODES_<SERVICE>_DATA_DIR` and `RUNCODES_<SERVICE>_DATA_OPTS` (`:Z,U`, or
+`:Z` for Alloy) in `.env`; see
+[Configuration § Volume locations](../reference/configuration.md#volume-locations).
+The image-based `deploy/compose/deploy.sh` derives the options and creates the
+directories automatically.
 
 ## Rebuilding after a telemetry change
 

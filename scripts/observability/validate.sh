@@ -83,14 +83,61 @@ image_compose=(
   -f "$ROOT/deploy/compose/docker-compose.yml"
   -f "$ROOT/docker-compose.observability.yml"
 )
-RUNCODES_EXEC_DIR="$ROOT/exec" \
-PODMAN_SOCKET="/run/user/$(id -u)/podman/podman.sock" \
-RUNCODES_OBSERVABILITY_DIR="$ROOT/observability" \
-RUNCODES_OBSERVABILITY_STATE="$ROOT/.observability" \
-ALERTMANAGER_CONFIG_FILE="$ROOT/observability/alertmanager/alertmanager.yml" \
-PYROSCOPE_CONFIG_FILE="$ROOT/observability/pyroscope/config.yaml" \
-  "${image_compose[@]}" config -q || fail "image-based compose config failed"
+image_env=(
+  RUNCODES_EXEC_DIR="$ROOT/exec"
+  PODMAN_SOCKET="/run/user/$(id -u)/podman/podman.sock"
+  RUNCODES_OBSERVABILITY_DIR="$ROOT/observability"
+  RUNCODES_OBSERVABILITY_STATE="$ROOT/.observability"
+  ALERTMANAGER_CONFIG_FILE="$ROOT/observability/alertmanager/alertmanager.yml"
+  PYROSCOPE_CONFIG_FILE="$ROOT/observability/pyroscope/config.yaml"
+)
+env "${image_env[@]}" "${image_compose[@]}" config -q || fail "image-based compose config failed"
 pass "image-based compose configuration resolves"
+
+# The volume-location branch of the Compose files is only rendered when a path is
+# configured; the checks above use the named-volume defaults. Re-resolve both
+# stacks with paths set and assert the rendered configuration uses them, so a
+# broken *_DATA_DIR/_OPTS line fails here instead of on a host.
+validation_volume_env=(
+  RUNCODES_CADDY_DATA_DIR=/srv/runcodes-validation/caddy/data
+  RUNCODES_CADDY_DATA_OPTS=:Z,U
+  RUNCODES_CADDY_CONFIG_DIR=/srv/runcodes-validation/caddy/config
+  RUNCODES_CADDY_CONFIG_OPTS=:Z,U
+  RUNCODES_DB_DATA_DIR=/srv/runcodes-validation/db
+  RUNCODES_DB_DATA_OPTS=:Z,U
+  RUNCODES_SMTP4DEV_DATA_DIR=/srv/runcodes-validation/smtp4dev
+  RUNCODES_SMTP4DEV_DATA_OPTS=:Z
+  RUNCODES_REDIS_DATA_DIR=/srv/runcodes-validation/redis
+  RUNCODES_REDIS_DATA_OPTS=:Z
+  RUNCODES_SEAWEED_DATA_DIR=/srv/runcodes-validation/seaweed/data
+  RUNCODES_SEAWEED_DATA_OPTS=:Z
+  RUNCODES_SEAWEED_CONFIG_DIR=/srv/runcodes-validation/seaweed/config
+  RUNCODES_SEAWEED_CONFIG_OPTS=:z
+  RUNCODES_PROMETHEUS_DATA_DIR=/srv/runcodes-validation/prometheus
+  RUNCODES_PROMETHEUS_DATA_OPTS=:Z,U
+  RUNCODES_ALLOY_DATA_DIR=/srv/runcodes-validation/alloy
+  RUNCODES_ALLOY_DATA_OPTS=:Z
+)
+
+assert_volume_locations() {
+  local rendered="$1" stack="$2" path
+  for path in caddy db redis seaweed/config seaweed/data smtp4dev prometheus alloy; do
+    grep -Fq "/srv/runcodes-validation/$path" <<<"$rendered" ||
+      fail "$stack ignored the configured /srv/runcodes-validation/$path volume location"
+  done
+}
+
+info "resolving the volume-location overrides for the source-build stack"
+rendered_source_build="$(env "${validation_volume_env[@]}" "${COMPOSE[@]}" config)" ||
+  fail "source-build compose config failed with volume locations set"
+assert_volume_locations "$rendered_source_build" "source-build compose"
+pass "source-build compose uses every configured volume location"
+
+info "resolving the volume-location overrides for the image-based stack"
+rendered_image="$(env "${validation_volume_env[@]}" "${image_env[@]}" "${image_compose[@]}" config)" ||
+  fail "image-based compose config failed with volume locations set"
+assert_volume_locations "$rendered_image" "image-based compose"
+pass "image-based compose uses every configured volume location"
 
 "$CONTAINER_ENGINE" info >/dev/null 2>&1 || fail "container engine is not reachable; set SKIP_DOCKER=1 to skip container-based checks"
 

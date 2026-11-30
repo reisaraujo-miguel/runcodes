@@ -17,6 +17,33 @@
           config.yml.example to config.yml and edit it; the tracked main.yml
           only maps those values.
 
+    - name: Require Compose-safe volume directory paths
+      ansible.builtin.assert:
+        # Shared with the rc-volume-dirs role, which adds the deploy user's home
+        # directory (not knowable here: this play gathers no facts).
+        that: "{{ runcodes_volume_path_assertions }}"
+        fail_msg: >-
+          {{ item }} is not a valid volume directory. Use an absolute path to a
+          subdirectory outside system directories (for example /mnt/data/db,
+          not /mnt) without ':', '$', quotes or newlines, or leave the matching
+          config_runcodes_*_data_dir value empty to use the named volume.
+      loop:
+        - "{{ runcodes_caddy_data_dir }}"
+        - "{{ runcodes_caddy_config_dir }}"
+        - "{{ runcodes_db_data_dir }}"
+        - "{{ runcodes_redis_data_dir }}"
+        - "{{ runcodes_seaweed_data_dir }}"
+        - "{{ runcodes_smtp4dev_data_dir }}"
+        - "{{ runcodes_edge_alloy_data_dir }}"
+        - "{{ runcodes_compute_alloy_data_dir }}"
+        - "{{ runcodes_prometheus_data_dir }}"
+        - "{{ runcodes_alertmanager_data_dir }}"
+        - "{{ runcodes_loki_data_dir }}"
+        - "{{ runcodes_tempo_data_dir }}"
+        - "{{ runcodes_grafana_data_dir }}"
+        - "{{ runcodes_pyroscope_data_dir }}"
+      when: item | length > 0
+
     - name: Require exactly four machines, one per role
       ansible.builtin.assert:
         that:

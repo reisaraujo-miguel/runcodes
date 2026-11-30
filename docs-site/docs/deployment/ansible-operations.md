@@ -226,6 +226,11 @@ The backup boundary is the `data` host. PostgreSQL and SeaweedFS are the only
 irreplaceable data. Redis is a cache/session store; losing it forces re-login but
 loses no submissions. Telemetry is optional.
 
+If a volume was relocated with `config_runcodes_*_data_dir`, its data is in that
+host directory instead of the named volume. Back up and restore the directory
+(as root, or through `podman unshare` after the container user owns it) rather
+than the volume commands below.
+
 ### PostgreSQL
 
 ```bash

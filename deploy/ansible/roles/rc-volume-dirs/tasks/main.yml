@@ -1,0 +1,50 @@
+---
+# Create the optional host directories used instead of named Podman volumes.
+# The caller passes volume_dirs; empty entries are ignored.
+#
+# Validation also runs here, not only in preflight.yml: the individual
+# deploy-*.yml playbooks are documented entry points and run this role as root.
+- name: Require safe volume directory paths
+  ansible.builtin.assert:
+    that: "{{ runcodes_volume_path_assertions + [rc_volume_not_home_assertion] }}"
+    fail_msg: >-
+      {{ item }} is not a valid volume directory. Use an absolute path to a
+      subdirectory outside system directories (for example /mnt/data/db, not
+      /mnt) without ':', '$', quotes or newlines, and do not point at the
+      deployment root ({{ runcodes_root }}) or the deployment user's home.
+  loop: "{{ volume_dirs }}"
+  when: item | length > 0
+
+- name: Check the configured volume directories
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ volume_dirs | reject('equalto', '') | list }}"
+  register: rc_volume_dirs_stat
+
+# Only create missing directories and adopt root-owned ones. An existing
+# directory owned by the container user (Podman :U) is left alone: chowning it
+# back to the deployment user on every run would lock the running container out
+# of its data until the stack is recreated later in the play.
+- name: Create the volume directories
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: "{{ runcodes_deploy_user }}"
+    group: "{{ runcodes_deploy_user }}"
+    mode: "0750"
+  become: true
+  loop: "{{ rc_volume_dirs_stat.results }}"
+  when: not item.stat.exists
+
+- name: Give a pre-created root-owned volume directory to the deployment user
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: "{{ runcodes_deploy_user }}"
+    group: "{{ runcodes_deploy_user }}"
+    mode: "0750"
+  become: true
+  loop: "{{ rc_volume_dirs_stat.results }}"
+  when:
+    - item.stat.exists
+    - item.stat.uid == 0

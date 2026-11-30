@@ -20,7 +20,10 @@ services:
     ports:
       - "${PRIVATE_IP}:5432:5432"
     volumes:
-      - db-data:/var/lib/postgresql/
+      # Set config_runcodes_db_data_dir to bind-mount a host directory on a
+      # larger disk. The deploy role creates it; :U aligns ownership for the
+      # postgres user and :Z labels it for SELinux.
+      - "${RUNCODES_DB_DATA_DIR:-db-data}:/var/lib/postgresql/${RUNCODES_DB_DATA_OPTS:-}"
       # Only used by the first-deployment admin bootstrap task. The script is
       # read inside the container, not executed on the host.
       - ../../bootstrap/bootstrap-admin.sh:/bootstrap/bootstrap-admin.sh:ro
@@ -47,7 +50,7 @@ services:
     ports:
       - "${PRIVATE_IP}:6379:6379"
     volumes:
-      - redis-data:/data
+      - "${RUNCODES_REDIS_DATA_DIR:-redis-data}:/data${RUNCODES_REDIS_DATA_OPTS:-}"
     mem_limit: ${REDIS_MEM_LIMIT}
     networks:
       - data
@@ -66,7 +69,7 @@ services:
       # S3 gateway. The backend and judge reach it over the private network.
       - "${PRIVATE_IP}:8333:8333"
     volumes:
-      - seaweed-data:/data
+      - "${RUNCODES_SEAWEED_DATA_DIR:-seaweed-data}:/data${RUNCODES_SEAWEED_DATA_OPTS:-}"
       - ../../config/data/s3.json:/etc/seaweedfs/s3.json:ro
     mem_limit: ${SEAWEED_MEM_LIMIT}
     networks:

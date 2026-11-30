@@ -20,8 +20,10 @@ services:
       RUNCODES_DOMAIN: ${RUNCODES_DOMAIN}
       BACKEND_UPSTREAM: "http://backend:8443"
     volumes:
-      - caddy_data:/data
-      - caddy_config:/config
+      # Set config_runcodes_caddy_data_dir / _caddy_config_dir to bind-mount
+      # host directories. Caddy runs as a non-root user, so :U is required.
+      - "${RUNCODES_CADDY_DATA_DIR:-caddy_data}:/data${RUNCODES_CADDY_DATA_OPTS:-}"
+      - "${RUNCODES_CADDY_CONFIG_DIR:-caddy_config}:/config${RUNCODES_CADDY_CONFIG_OPTS:-}"
       - ../../config/edge/Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:
       - backend
@@ -101,7 +103,7 @@ services:
       TZ: ${TZ}
       ServerOptions__HostName: smtp4dev
     volumes:
-      - smtp4dev-data:/smtp4dev
+      - "${RUNCODES_SMTP4DEV_DATA_DIR:-smtp4dev-data}:/smtp4dev${RUNCODES_SMTP4DEV_DATA_OPTS:-}"
     mem_limit: ${SMTP_MEM_LIMIT}
     networks:
       - edge
@@ -119,7 +121,7 @@ services:
       - "${PRIVATE_IP}:12345:12345"
     volumes:
       - ../../config/edge/config.alloy:/etc/alloy/config.alloy:ro
-      - alloy-data:/var/lib/alloy/data
+      - "${RUNCODES_ALLOY_DATA_DIR:-alloy-data}:/var/lib/alloy/data${RUNCODES_ALLOY_DATA_OPTS:-}"
     security_opt:
       - label=disable
     depends_on:

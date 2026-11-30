@@ -194,6 +194,16 @@ backend so the session cookie is not marked `Secure`. Never do that behind HTTPS
 | `smtp4dev-data` | caught mail | no |
 | `./exec` | judge workspaces | no (disposable) |
 
+Any of the named volumes can be bind-mounted from another disk. Set the
+matching `RUNCODES_*_DATA_DIR` and `RUNCODES_*_DATA_OPTS` in `.env` and create
+the directories before `podman compose up`. The suffix is `:Z,U` for Caddy and
+PostgreSQL, `:Z` for Redis, SeaweedFS and smtp4dev, and `:z` for the SeaweedFS
+config shared by its two containers; the telemetry rows use `:Z,U`, or `:Z` for
+Alloy. This stack does not create the directories or derive the suffix; the
+image-based deployment's `deploy.sh` does both. Docker Compose ignores `:U`; with
+Docker the directory must already be writable by the container user. See
+[Configuration § Volume locations](../reference/configuration.md#volume-locations).
+
 PostgreSQL:
 
 ```bash

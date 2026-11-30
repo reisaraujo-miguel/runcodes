@@ -24,8 +24,13 @@ services:
       RUNCODES_DOMAIN: "${RUNCODES_DOMAIN:-:80}"
       BACKEND_UPSTREAM: "http://backend:8443"
     volumes:
-      - caddy_data:/data
-      - caddy_config:/config
+      # Optional volume locations: set RUNCODES_CADDY_DATA_DIR or
+      # RUNCODES_CADDY_CONFIG_DIR to a host path in .env to keep Caddy state on
+      # another disk. deploy.sh creates the directory and sets the matching
+      # *_DATA_OPTS variable to Podman's :U/:Z suffix for the bind mount; the
+      # suffix stays empty for the named volume.
+      - "${RUNCODES_CADDY_DATA_DIR:-caddy_data}:/data${RUNCODES_CADDY_DATA_OPTS:-}"
+      - "${RUNCODES_CADDY_CONFIG_DIR:-caddy_config}:/config${RUNCODES_CADDY_CONFIG_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -149,7 +154,9 @@ services:
       RUNCODES_DB_JUDGE_PASSWORD: "${RUNCODES_DB_JUDGE_PASSWORD:?RUNCODES_DB_JUDGE_PASSWORD must be set}"
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
     volumes:
-      - runcodes-db-vol:/var/lib/postgresql/
+      # RUNCODES_DB_DATA_DIR relocates the data directory. The database image
+      # runs as the postgres user, so :U is required for a bind mount.
+      - "${RUNCODES_DB_DATA_DIR:-runcodes-db-vol}:/var/lib/postgresql/${RUNCODES_DB_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -165,7 +172,9 @@ services:
       TZ: "America/Sao_Paulo"
       ServerOptions__HostName: "smtp4dev"
     volumes:
-      - smtp4dev-data:/smtp4dev
+      # RUNCODES_SMTP4DEV_DATA_DIR is optional; smtp4dev runs as root inside
+      # the rootless namespace, so only the SELinux label is needed.
+      - "${RUNCODES_SMTP4DEV_DATA_DIR:-smtp4dev-data}:/smtp4dev${RUNCODES_SMTP4DEV_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -179,7 +188,9 @@ services:
     environment:
       TZ: "America/Sao_Paulo"
     volumes:
-      - runcodes-redis-vol:/data
+      # RUNCODES_REDIS_DATA_DIR is optional; Redis starts as root and drops to
+      # its own user, so the rootless mapping already permits the bind mount.
+      - "${RUNCODES_REDIS_DATA_DIR:-runcodes-redis-vol}:/data${RUNCODES_REDIS_DATA_OPTS:-}"
     networks:
       - runcodes-network
 
@@ -192,7 +203,9 @@ services:
       RUNCODES_S3_CREDENTIALS_KEY: "${RUNCODES_S3_CREDENTIALS_KEY:?RUNCODES_S3_CREDENTIALS_KEY must be set}"
       RUNCODES_S3_CREDENTIALS_SECRET: "${RUNCODES_S3_CREDENTIALS_SECRET:?RUNCODES_S3_CREDENTIALS_SECRET must be set}"
     volumes:
-      - seaweed-s3-config:/config
+      # Shared with the seaweed service below; :z (not :Z) keeps one SELinux
+      # label both containers can use.
+      - "${RUNCODES_SEAWEED_CONFIG_DIR:-seaweed-s3-config}:/config${RUNCODES_SEAWEED_CONFIG_OPTS:-}"
       - ./seaweedfs-s3-init.sh:/init.sh:ro
     command:
       - /bin/sh
@@ -218,8 +231,10 @@ services:
       - -ip=seaweed
       - -ip.bind=0.0.0.0
     volumes:
-      - runcodes-seaweed-vol:/data
-      - seaweed-s3-config:/etc/seaweedfs
+      # RUNCODES_SEAWEED_DATA_DIR and RUNCODES_SEAWEED_CONFIG_DIR are optional.
+      # SeaweedFS runs as root inside the rootless namespace.
+      - "${RUNCODES_SEAWEED_DATA_DIR:-runcodes-seaweed-vol}:/data${RUNCODES_SEAWEED_DATA_OPTS:-}"
+      - "${RUNCODES_SEAWEED_CONFIG_DIR:-seaweed-s3-config}:/etc/seaweedfs${RUNCODES_SEAWEED_CONFIG_OPTS:-}"
     depends_on:
       seaweed-s3-init:
         condition: service_completed_successfully

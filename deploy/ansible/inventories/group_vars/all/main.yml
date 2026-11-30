@@ -35,6 +35,44 @@ runcodes_deploy_user: "{{ config_runcodes_deploy_user }}"
 runcodes_root: "{{ config_runcodes_root }}"
 runcodes_repo_root: "{{ playbook_dir | dirname | dirname | dirname }}"
 
+# Optional bind-mount locations for persistent volumes. An empty value keeps
+# the named volume declared by the host compose file; the deploy-* roles create
+# the directory when the value is non-empty. The variables are global because
+# only the role for the matching host reads them.
+runcodes_caddy_data_dir: "{{ config_runcodes_caddy_data_dir | default('', true) | string }}"
+runcodes_caddy_config_dir: "{{ config_runcodes_caddy_config_dir | default('', true) | string }}"
+runcodes_db_data_dir: "{{ config_runcodes_db_data_dir | default('', true) | string }}"
+runcodes_redis_data_dir: "{{ config_runcodes_redis_data_dir | default('', true) | string }}"
+runcodes_seaweed_data_dir: "{{ config_runcodes_seaweed_data_dir | default('', true) | string }}"
+runcodes_smtp4dev_data_dir: "{{ config_runcodes_smtp4dev_data_dir | default('', true) | string }}"
+runcodes_edge_alloy_data_dir: "{{ config_runcodes_edge_alloy_data_dir | default('', true) | string }}"
+runcodes_compute_alloy_data_dir: "{{ config_runcodes_compute_alloy_data_dir | default('', true) | string }}"
+runcodes_prometheus_data_dir: "{{ config_runcodes_prometheus_data_dir | default('', true) | string }}"
+runcodes_alertmanager_data_dir: "{{ config_runcodes_alertmanager_data_dir | default('', true) | string }}"
+runcodes_loki_data_dir: "{{ config_runcodes_loki_data_dir | default('', true) | string }}"
+runcodes_tempo_data_dir: "{{ config_runcodes_tempo_data_dir | default('', true) | string }}"
+runcodes_grafana_data_dir: "{{ config_runcodes_grafana_data_dir | default('', true) | string }}"
+runcodes_pyroscope_data_dir: "{{ config_runcodes_pyroscope_data_dir | default('', true) | string }}"
+
+# Volume-path validation shared by preflight.yml (controller-side early check)
+# and the rc-volume-dirs role (per-host check before anything is created), so
+# the two copies cannot drift apart. The deploy user's home directory is checked
+# in the role instead: preflight gathers no facts, so it cannot know it.
+#
+# ':' would split the Compose mount as source:target:options, '$' is expanded by
+# podman-compose, and quotes or newlines break the generated .env line.
+runcodes_volume_path_forbidden_re: "[:$\"'\\r\\n]"
+
+# Never hand a system directory to the deployment user: a typo such as
+# /etc/ssl would otherwise be chowned and mode-changed by the root-run role.
+runcodes_volume_path_system_dir_re: '^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|run|root|home)(/|$)'
+
+runcodes_volume_path_assertions:
+  - "item is match('^/[^/]+/.+')"
+  - "(item | regex_replace('/+$', '')) != (runcodes_root | regex_replace('/+$', ''))"
+  - "item is not match(runcodes_volume_path_system_dir_re)"
+  - "item is not search(runcodes_volume_path_forbidden_re)"
+
 # ---------------------------------------------------------------------------
 # Application configuration
 # ---------------------------------------------------------------------------

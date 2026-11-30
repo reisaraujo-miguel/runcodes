@@ -1,0 +1,10 @@
+---
+# One absolute path per optional bind-mounted volume. Empty entries are ignored
+# and keep the named volume declared by the host compose file.
+volume_dirs: []
+
+# Added to the shared assertions in inventories/group_vars/all/main.yml only in
+# this role: preflight.yml gathers no facts, so it cannot evaluate the target's
+# ansible_facts['user_dir'].
+rc_volume_not_home_assertion: >-
+  (item | regex_replace('/+$', '')) != ((ansible_facts['user_dir'] | default('')) | regex_replace('/+$', ''))

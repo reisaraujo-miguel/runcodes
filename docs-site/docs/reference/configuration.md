@@ -329,6 +329,7 @@ Compose (default) and Docker Compose v2.
 | `JUDGE_UID` / `JUDGE_GID` | | judge | container identity (0:0) |
 | `CONTACT_EMAIL` / `CONTACT_DISCLAIMER` | | frontend build | login-page fallbacks |
 | `DEPLOYMENT_ENVIRONMENT` | | observability | environment label |
+| `RUNCODES_*_DATA_DIR` / `_OPTS` | | frontend, database, redis, seaweed, smtp4dev (and telemetry) | optional bind-mount locations; create the directory and set the suffix yourself (`.env.example` lists the pairs) |
 
 Compose uses `:?` for the required secrets, so it fails before starting with an
 explicit message.
@@ -373,6 +374,36 @@ The required secrets are the same as the source-build stack. The
 [image-based deployment page](../deployment/image-compose.md) documents the
 workflow, first boot and upgrades.
 
+### Volume locations {#volume-locations}
+
+Each persistent volume defaults to the named volume in the third column. Set
+the variable to an absolute host path to a subdirectory (or a `./relative`
+path) to bind-mount that directory instead; `deploy.sh` creates it. An empty
+value keeps the named volume. `deploy.sh` passes Podman's `:U`/`:Z` options for
+configured paths, so rootless Podman aligns ownership and SELinux labels; see
+[Image-based Compose § Volume locations](../deployment/image-compose.md#volume-locations).
+
+| Variable | Service | Default volume |
+| --- | --- | --- |
+| `RUNCODES_CADDY_DATA_DIR` | frontend | `caddy_data` |
+| `RUNCODES_CADDY_CONFIG_DIR` | frontend | `caddy_config` |
+| `RUNCODES_DB_DATA_DIR` | database | `runcodes-db-vol` |
+| `RUNCODES_SMTP4DEV_DATA_DIR` | smtp4dev | `smtp4dev-data` |
+| `RUNCODES_REDIS_DATA_DIR` | redis | `runcodes-redis-vol` |
+| `RUNCODES_SEAWEED_DATA_DIR` | seaweed | `runcodes-seaweed-vol` |
+| `RUNCODES_SEAWEED_CONFIG_DIR` | seaweed + init | `seaweed-s3-config` |
+| `RUNCODES_PROMETHEUS_DATA_DIR` | prometheus | `prometheus-data` |
+| `RUNCODES_ALERTMANAGER_DATA_DIR` | alertmanager | `alertmanager-data` |
+| `RUNCODES_LOKI_DATA_DIR` | loki | `loki-data` |
+| `RUNCODES_TEMPO_DATA_DIR` | tempo | `tempo-data` |
+| `RUNCODES_PYROSCOPE_DATA_DIR` | pyroscope | `pyroscope-data` |
+| `RUNCODES_GRAFANA_DATA_DIR` | grafana | `grafana-data` |
+| `RUNCODES_ALLOY_DATA_DIR` | alloy | `alloy-data` |
+
+The telemetry rows are used by both the local overlay and
+`./deploy.sh observability`. The source-build stack does not create the
+directories; create them before `make observability-up`.
+
 ## Observability
 
 Source: `docker-compose.observability.yml`, `.env.example`.
@@ -412,6 +443,12 @@ The Grafana admin password, Alertmanager webhook URL and optional Gmail app
 password are files in `.observability/`, created by
 `scripts/observability/init-secrets.sh`.
 
+The telemetry volumes can be relocated with the
+[`RUNCODES_*_DATA_DIR` variables](#volume-locations). The source-build stack
+does not create those directories or derive the `*_DATA_OPTS` suffix; create the
+directory and set the matching `RUNCODES_*_DATA_OPTS` (`:Z,U`, or `:Z` for
+Alloy) before `make observability-up`. `deploy/compose/deploy.sh` does both.
+
 ## Ansible deployment
 
 Source: `deploy/ansible/inventories/group_vars/all/config.yml.example` and
@@ -444,6 +481,42 @@ Source: `deploy/ansible/inventories/group_vars/all/config.yml.example` and
 | `config_runcodes_deploy_user` | `runcodes` | SSH/deployment user |
 | `config_runcodes_root` | `/opt/runcodes` | install root |
 | `config_runcodes_timezone` | `America/Sao_Paulo` | host timezone |
+
+### Volume locations {#ansible-volume-locations}
+
+Set a value to an absolute host path to bind-mount that persistent volume
+instead of the named Podman volume in the third column. An empty value keeps the
+named volume. The deploy role creates the directory and gives it to
+`config_runcodes_deploy_user`; the generated `.env` then passes Podman's
+`:U`/`:Z` options: `:U` hands the directory to the container user for services
+that do not run as root, and `:Z` labels it for SELinux. Paths must be absolute
+subdirectories outside system directories and must not contain `:`, `$`, quotes
+or newlines.
+
+| Setting | Host | Default volume |
+| --- | --- | --- |
+| `config_runcodes_caddy_data_dir` | edge | `caddy_data` |
+| `config_runcodes_caddy_config_dir` | edge | `caddy_config` |
+| `config_runcodes_db_data_dir` | data | `db-data` |
+| `config_runcodes_redis_data_dir` | data | `redis-data` |
+| `config_runcodes_seaweed_data_dir` | data | `seaweed-data` |
+| `config_runcodes_smtp4dev_data_dir` | edge | `smtp4dev-data` |
+| `config_runcodes_edge_alloy_data_dir` | edge | `alloy-data` |
+| `config_runcodes_compute_alloy_data_dir` | compute | `alloy-data` |
+| `config_runcodes_prometheus_data_dir` | observability | `prometheus-data` |
+| `config_runcodes_alertmanager_data_dir` | observability | `alertmanager-data` |
+| `config_runcodes_loki_data_dir` | observability | `loki-data` |
+| `config_runcodes_tempo_data_dir` | observability | `tempo-data` |
+| `config_runcodes_grafana_data_dir` | observability | `grafana-data` |
+| `config_runcodes_pyroscope_data_dir` | observability | `pyroscope-data` |
+
+After the first start, a directory mounted with `:U` belongs to the rootless
+namespace; use `podman unshare` (or sudo) for host-side access. The `:Z`-only
+volumes (Redis, SeaweedFS, smtp4dev and Alloy) stay owned by the deployment
+user. The disk must already be mounted when the playbook runs: a missing mount
+is not detected and the directory is created on the root filesystem. The judge
+execution directory is separate and already configurable with
+`config_runcodes_judge_exec_dir`.
 
 ### Application
 

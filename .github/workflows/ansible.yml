@@ -1,0 +1,64 @@
+name: Validate Ansible
+
+# The four-machine deployment is configured through playbooks and group vars.
+# A structural mistake (an unknown role, a malformed play, a renamed variable)
+# otherwise surfaces only when an operator runs the playbook against real hosts.
+# Syntax-check every playbook on the controller version range the deployment
+# documents for operators.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/ansible/**"
+      - ".github/workflows/ansible.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/ansible/**"
+      - ".github/workflows/ansible.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ansible-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-check:
+    name: Syntax-check the deployment playbooks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      # Match the controller range the deployment README and setup guide
+      # document, so CI validates the Ansible that operators actually run.
+      - name: Install ansible-core
+        run: pip install --disable-pip-version-check 'ansible-core>=2.17,<2.20'
+
+      # ansible.cfg resolves collections from ./.ansible-home/collections,
+      # relative to this directory.
+      - name: Install the collection requirements
+        working-directory: deploy/ansible
+        run: ansible-galaxy collection install -r requirements.yml -p .ansible-home/collections
+
+      # site.yml imports every playbook; checking each file keeps a failure
+      # attached to the playbook that contains it.
+      - name: Syntax-check every playbook
+        working-directory: deploy/ansible
+        run: |
+          set -eu
+          for playbook in playbooks/*.yml; do
+            echo "::group::${playbook}"
+            ansible-playbook --syntax-check -i inventories/hosts.yml.example "$playbook"
+            echo "::endgroup::"
+          done
