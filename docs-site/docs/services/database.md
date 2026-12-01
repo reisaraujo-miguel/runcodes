@@ -128,8 +128,8 @@ and also resets both role passwords to the values in the environment:
 podman compose exec -T database /docker-entrypoint-initdb.d/05-app-role.sh
 ```
 
-The image-based stack wraps that in `./deploy.sh db-grants`; the Ansible data
-role runs it on every deploy.
+The source stack wraps that in `make db-grants`; the image-based stack wraps it
+in `./deploy.sh db-grants`; the Ansible data role runs it on every deploy.
 
 CI asserts that `runcodes_app` cannot read the migration history or
 `pg_authid`.
