@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -300,7 +299,8 @@ func TestJudgeRunsLanguageImageEndToEnd(t *testing.T) {
 	}
 
 	for _, frame := range collected {
-		t.Logf("event %-12s seq=%d %s", frame.Name, frame.Seq, frame.Data)
+		t.Logf("event %-12s seq=%d %s", frame.Event.GetType(), frame.Event.GetSeq(),
+			frame.Event.String())
 	}
 
 	// --- Assertions -----------------------------------------------------------
@@ -309,37 +309,24 @@ func TestJudgeRunsLanguageImageEndToEnd(t *testing.T) {
 		sawCaseResult bool
 		sawFinished   bool
 		finishStatus  string
-		numCorrect    int
+		numCorrect    int64
 		score         float64
 	)
 	for _, frame := range collected {
-		switch frame.Name {
+		switch frame.Event.GetType() {
 		case events.NameCompilation:
-			var p struct {
-				Compiled bool `json:"compiled"`
-			}
-			_ = json.Unmarshal(frame.Data, &p)
-			sawCompiled = sawCompiled || p.Compiled
+			sawCompiled = sawCompiled || frame.Event.GetCompilation().GetCompiled()
 		case events.NameCaseResult:
-			var p struct {
-				TestCaseID int64  `json:"test_case_id"`
-				Status     string `json:"status"`
-			}
-			_ = json.Unmarshal(frame.Data, &p)
-			if p.TestCaseID == caseID && p.Status == "correct" {
+			result := frame.Event.GetCaseResult()
+			if result.GetTestCaseId() == caseID && result.GetStatus() == "correct" {
 				sawCaseResult = true
 			}
 		case events.NameFinished:
-			var p struct {
-				Status          string  `json:"status"`
-				NumCorrectCases int     `json:"num_correct_cases"`
-				Score           float64 `json:"score"`
-			}
-			_ = json.Unmarshal(frame.Data, &p)
+			finished := frame.Event.GetFinished()
 			sawFinished = true
-			finishStatus = p.Status
-			numCorrect = p.NumCorrectCases
-			score = p.Score
+			finishStatus = finished.GetStatus()
+			numCorrect = finished.GetNumCorrectCases()
+			score = finished.GetScore()
 		}
 	}
 

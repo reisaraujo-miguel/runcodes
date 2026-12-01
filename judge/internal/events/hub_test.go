@@ -1,9 +1,12 @@
 package events
 
 import (
-	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/judge/internal/model"
 )
@@ -16,15 +19,19 @@ func TestPublishAndSubscribe(t *testing.T) {
 		t.Fatal("a fresh topic must not be done")
 	}
 
-	h.Status(1, "compiling", time.Now())
+	at := time.Now()
+	h.Status(1, "compiling", at)
 
 	select {
 	case frame := <-sub.Ch:
-		if frame.Name != NameStatus || frame.Seq != 1 {
-			t.Fatalf("unexpected frame: %+v", frame)
+		if frame.Event.GetType() != NameStatus || frame.Event.GetSeq() != 1 {
+			t.Fatalf("unexpected frame: %+v", frame.Event)
 		}
-		if !strings.Contains(string(frame.Data), `"status":"compiling"`) {
-			t.Fatalf("unexpected payload: %s", frame.Data)
+		if got := frame.Event.GetStatus().GetStatus(); got != "compiling" {
+			t.Fatalf("status = %q, want compiling", got)
+		}
+		if got := frame.Event.GetStatus().GetAt().AsTime(); !got.Equal(at) {
+			t.Fatalf("at = %v, want %v", got, at)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no frame received")
@@ -38,7 +45,7 @@ func TestBacklogReplay(t *testing.T) {
 
 	sub := h.Subscribe(7, 1) // resume after seq 1
 	defer sub.Cancel()
-	if len(sub.Backlog) != 1 || sub.Backlog[0].Seq != 2 {
+	if len(sub.Backlog) != 1 || sub.Backlog[0].Event.GetSeq() != 2 {
 		t.Fatalf("unexpected backlog: %+v", sub.Backlog)
 	}
 }
@@ -57,7 +64,7 @@ func TestErrorDoesNotSwallowFinished(t *testing.T) {
 
 	var names []string
 	for frame := range sub.Ch { // closed by the finished event
-		names = append(names, frame.Name)
+		names = append(names, frame.Event.GetType())
 	}
 
 	if len(names) != 2 || names[0] != NameError || names[1] != NameFinished {
@@ -74,8 +81,9 @@ func TestErrorDoesNotSwallowFinished(t *testing.T) {
 	for _, f := range late.Backlog {
 		last = f
 	}
-	if last.Name != NameFinished || !strings.Contains(string(last.Data), `"status":"timeout"`) {
-		t.Fatalf("unexpected terminal frame: %s %s", last.Name, last.Data)
+	if last.Event.GetType() != NameFinished ||
+		last.Event.GetFinished().GetStatus() != "timeout" {
+		t.Fatalf("unexpected terminal frame: %+v", last.Event)
 	}
 }
 
@@ -89,7 +97,7 @@ func TestFinishedClosesSubscribers(t *testing.T) {
 	for frame := range sub.Ch { // channel must close after the terminal event
 		frames = append(frames, frame)
 	}
-	if len(frames) != 1 || frames[0].Name != NameFinished {
+	if len(frames) != 1 || frames[0].Event.GetType() != NameFinished {
 		t.Fatalf("unexpected frames: %+v", frames)
 	}
 
@@ -109,9 +117,12 @@ func TestReplayBufferIsBoundedByBytes(t *testing.T) {
 
 	// Each frame is a quarter of the byte budget; the frame count stays far below
 	// maxFrames, so only the byte bound can evict anything.
-	payload := strings.Repeat("x", maxTopicBytes/4)
+	payload := make([]byte, maxTopicBytes/4)
+	for i := range payload {
+		payload[i] = 'x'
+	}
 	for i := 0; i < 8; i++ {
-		h.CaseResult(1, int64(i), 0, 0, 0, "correct", "", "", payload, "text", "")
+		h.CaseResult(1, int64(i), 0, 0, 0, "correct", "", "", string(payload), "text", "")
 	}
 
 	sub := h.Subscribe(1, 0)
@@ -119,7 +130,7 @@ func TestReplayBufferIsBoundedByBytes(t *testing.T) {
 
 	var total int
 	for _, f := range sub.Backlog {
-		total += len(f.Data)
+		total += proto.Size(f.Event)
 	}
 
 	if total > maxTopicBytes {
@@ -131,8 +142,8 @@ func TestReplayBufferIsBoundedByBytes(t *testing.T) {
 
 	// The newest frame must always survive.
 	last := sub.Backlog[len(sub.Backlog)-1]
-	if !strings.Contains(string(last.Data), `"test_case_id":7`) {
-		t.Fatalf("the newest frame was evicted: %s", last.Data)
+	if got := last.Event.GetCaseResult().GetTestCaseId(); got != 7 {
+		t.Fatalf("the newest frame was evicted: case %d", got)
 	}
 }
 
@@ -159,7 +170,7 @@ func TestTerminalFrameWaitsForASlowSubscriber(t *testing.T) {
 
 	var finished bool
 	for frame := range sub.Ch {
-		if frame.Name == NameFinished {
+		if frame.Event.GetType() == NameFinished {
 			finished = true
 		}
 	}
@@ -189,17 +200,22 @@ func TestTimingsPayload(t *testing.T) {
 	}})
 
 	frame := <-sub.Ch
-	data := string(frame.Data)
-	for _, want := range []string{
-		`"type":"timings"`,
-		`"phase":"compile"`,
-		`"duration_ms":1200`,
-		`"cpu_ms":900`,
-		`"source":"monitor"`,
-	} {
-		if !strings.Contains(data, want) {
-			t.Errorf("payload %s does not contain %s", data, want)
-		}
+	phases := frame.Event.GetTimings().GetPhases()
+	if len(phases) != 1 {
+		t.Fatalf("phases = %d, want 1", len(phases))
+	}
+	phase := phases[0]
+	if phase.GetPhase() != model.PhaseCompile {
+		t.Errorf("phase = %q, want %q", phase.GetPhase(), model.PhaseCompile)
+	}
+	if phase.GetDurationMs() != 1200 {
+		t.Errorf("duration_ms = %d, want 1200", phase.GetDurationMs())
+	}
+	if phase.GetCpuMs() != 900 {
+		t.Errorf("cpu_ms = %d, want 900", phase.GetCpuMs())
+	}
+	if phase.GetSource() != "monitor" {
+		t.Errorf("source = %q, want monitor", phase.GetSource())
 	}
 }
 
@@ -211,17 +227,24 @@ func TestCaseResultPayload(t *testing.T) {
 	h.CaseResult(5, 11, 0.25, 0.5, 1024, "correct", "", "", "ok", "text", "")
 
 	frame := <-sub.Ch
-	data := string(frame.Data)
-	for _, want := range []string{
-		`"test_case_id":11`,
-		`"cpu_time":0.25`,
-		`"mem_usage":1024`,
-		`"status":"correct"`,
-		`"user_output":"ok"`,
-	} {
-		if !strings.Contains(data, want) {
-			t.Fatalf("missing %q in %s", want, data)
-		}
+	result := frame.Event.GetCaseResult()
+	if result == nil {
+		t.Fatal("case_result payload is missing")
+	}
+	if result.GetTestCaseId() != 11 {
+		t.Errorf("test_case_id = %d, want 11", result.GetTestCaseId())
+	}
+	if result.GetCpuTime() != 0.25 {
+		t.Errorf("cpu_time = %v, want 0.25", result.GetCpuTime())
+	}
+	if result.GetMemUsage() != 1024 {
+		t.Errorf("mem_usage = %d, want 1024", result.GetMemUsage())
+	}
+	if result.GetStatus() != "correct" {
+		t.Errorf("status = %q, want correct", result.GetStatus())
+	}
+	if result.GetUserOutput() != "ok" {
+		t.Errorf("user_output = %q, want ok", result.GetUserOutput())
 	}
 }
 
@@ -239,17 +262,24 @@ func TestAlertPayload(t *testing.T) {
 
 	select {
 	case frame := <-sub.Ch:
-		if frame.Name != NameAlert {
-			t.Fatalf("frame name = %q, want alert", frame.Name)
+		if frame.Event.GetType() != NameAlert {
+			t.Fatalf("frame type = %q, want alert", frame.Event.GetType())
 		}
-		for _, want := range []string{
-			`"type":"alert"`, `"commit_id":9`, `"severity":"critical"`,
-			`"code":"startup_timeout"`, `"language":"Python"`, `"wait_seconds":30`,
-		} {
-			if !strings.Contains(string(frame.Data), want) {
-				t.Fatalf("payload is missing %s: %s", want, frame.Data)
-			}
+		alert := frame.Event.GetAlert()
+		if alert.GetSeverity() != model.AlertSeverityCritical {
+			t.Errorf("severity = %q", alert.GetSeverity())
 		}
+		if alert.GetCode() != model.AlertStartupTimeout {
+			t.Errorf("code = %q", alert.GetCode())
+		}
+		details := alert.GetDetails().AsMap()
+		if details["language"] != "Python" {
+			t.Errorf("details.language = %v", details["language"])
+		}
+		if details["wait_seconds"] != float64(30) {
+			t.Errorf("details.wait_seconds = %v", details["wait_seconds"])
+		}
+
 		// The alert must not close the topic: the run still ends with finished,
 		// which is the event that closes the subscription.
 		h.Finished(9, "server_error", 0, 0, "", "", time.Now(), time.Now())
@@ -267,5 +297,41 @@ func TestAlertPayload(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no alert frame received")
+	}
+}
+
+// TestPublishAssignsSequencesPerCommit pins that the sequence is per topic, so a
+// reconnecting client resumes correctly even with other runs in flight.
+func TestPublishAssignsSequencesPerCommit(t *testing.T) {
+	h := New(time.Minute)
+	h.Status(1, "compiling", time.Now())
+	h.Status(2, "running", time.Now())
+	h.Status(1, "running", time.Now())
+
+	sub := h.Subscribe(1, 0)
+	defer sub.Cancel()
+
+	var seqs []int64
+	for _, frame := range sub.Backlog {
+		seqs = append(seqs, frame.Event.GetSeq())
+	}
+	if len(seqs) != 2 || seqs[0] != 1 || seqs[1] != 2 {
+		t.Fatalf("sequences = %v, want [1 2]", seqs)
+	}
+}
+
+// TestUnknownEventPayloadIsStillPublished pins that the envelope is authoritative:
+// an event the hub does not know still reaches the stream for the backend to
+// ignore or log, instead of being dropped here.
+func TestUnknownEventPayloadIsStillPublished(t *testing.T) {
+	h := New(time.Minute)
+	sub := h.Subscribe(1, 0)
+	defer sub.Cancel()
+
+	h.publish(&judgev1.Event{Type: "future", CommitId: 1})
+
+	frame := <-sub.Ch
+	if frame.Event.GetType() != "future" || frame.Event.GetSeq() != 1 {
+		t.Fatalf("unexpected frame: %+v", frame.Event)
 	}
 }

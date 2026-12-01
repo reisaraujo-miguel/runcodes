@@ -67,9 +67,10 @@ id: 0
 data: {"type":"snapshot","commit":{...},"results":[...],"artifacts":[...]}
 ```
 
-Then it relays judge events for the live run. Heartbeat comments (`: ping`) are
-sent every 15 seconds. If the commit is already in a terminal state, the stream
-ends after the snapshot.
+Then it relays the judge's typed events for the live run; the backend consumes
+them over gRPC and re-renders them into these frames. Heartbeat comments
+(`: ping`) are sent every 15 seconds. If the commit is already in a terminal
+state, the stream ends after the snapshot.
 
 ```bash
 curl -N -H "Authorization: Bearer $TOKEN" \
@@ -90,7 +91,7 @@ handled by JavaScript.
 | `case_result` | each test case ends | `test_case_id`, `status`, `cpu_time`, `user_output`, diagnostics |
 | `artifact` | the submission generated files | `kind: "output"`; per-case `test_case_id`, `state`, and `reason`/`limit_bytes` on failure |
 | `finished` | run finishes | terminal `status`, `num_correct_cases`, `score`, timestamps |
-| `error` | unexpected stream-side failure | `message`; the stream ends |
+| `error` | an unexpected run-side failure | `message`; a diagnostic, not terminal — the run still ends with `finished` |
 
 Case result statuses:
 
@@ -123,9 +124,9 @@ snapshot of the persisted state. The live relay is a convenience on top of that;
 the database remains the source of truth.
 
 The judge keeps a bounded in-memory event log for `JUDGE_EVENT_RETENTION`
-(default 10 minutes) after a run finishes, allowing the backend to resume a
-subscription with `?from=<seq>`. After that, the backend's persisted state is
-the only source.
+(default 10 minutes) after a run finishes. That lets the backend resume its gRPC
+`Events` stream from the last sequence it persisted; after the log is evicted,
+the backend's persisted state is the only source.
 
 ## History, source and output files
 
@@ -161,7 +162,7 @@ by default). The browser never needs the judge's internal address.
 | --- | --- |
 | Judge is down when submitting | `503`; no commit row and no uploaded object are kept |
 | Judge crashes mid-run | the row stays `compiling`/`running`; the backend's stale sweeper marks it `server_error` after `RUNCODES_JUDGE_STALE_TIMEOUT` |
-| Wake call fails after insert | the transaction is rolled back and the uploaded source is deleted |
+| Wake call fails after insert | logged; the commit stays `queued` and the next poll claims it, so the submission is still accepted |
 | Compilation exceeds the image's timeout | judge reports `compilation_error` (or a milestone timeout if `JUDGE_COMPILATION_WAIT` is too short) |
 | Run exceeds `JUDGE_MAX_RUN_DURATION` | `timeout` |
 | Output exceeds the comparison cap | the case fails rather than being truncated |

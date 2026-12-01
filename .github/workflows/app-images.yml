@@ -35,9 +35,14 @@ jobs:
       matrix:
         include:
           - service: backend
-            context: ./backend
+            # The backend and the judge share proto/, so their images are built
+            # from the repository root.
+            context: .
+            dockerfile: backend/Dockerfile
           - service: frontend
             context: ./frontend
+            # `file` is resolved from the workspace root, not from `context`.
+            dockerfile: frontend/Dockerfile
             # Browser telemetry is compiled in. The endpoint is the relative
             # /otel path: the SPA posts to its own origin, and frontend/Caddyfile
             # proxies /otel/v1/traces to the collector, so no deployment host is
@@ -52,13 +57,16 @@ jobs:
               VITE_OTEL_TRACES_SAMPLER_ARG=1.0
           - service: database
             context: ./database
+            # `file` is resolved from the workspace root, not from `context`.
+            dockerfile: database/Dockerfile
             # The database image upgrades Alpine packages at build time; the
             # per-run value keeps the build cache from serving a stale, still
             # vulnerable layer.
             build-args: |
               APK_CACHE_BUST=${{ github.run_id }}
           - service: judge
-            context: ./judge
+            context: .
+            dockerfile: judge/Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -91,6 +99,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           push: true
           # The runner images are amd64; keep the application images on the
           # same architecture as the judge and the database host.

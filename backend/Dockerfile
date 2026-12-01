@@ -1,11 +1,19 @@
 FROM golang:1.27.4-alpine3.24 AS builder
 
-WORKDIR /app/
+# The backend and the judge share the gRPC contract module in proto/, so this
+# image is built from the repository root; see .dockerignore for the context.
+WORKDIR /src/
 
-COPY go.mod go.sum ./
+COPY proto/go.mod proto/go.sum ./proto/
+COPY backend/go.mod backend/go.sum ./backend/
+
+WORKDIR /src/backend/
+
 RUN go mod download
 
-COPY . .
+COPY proto/ /src/proto/
+COPY backend/ /src/backend/
+
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o backend .
 
 # An empty world-writable directory for the runtime image: the multipart reader
@@ -18,7 +26,7 @@ FROM scratch AS runner
 
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /empty-tmp /tmp
-COPY --from=builder /app/backend /app/backend
+COPY --from=builder /src/backend/backend /app/backend
 
 ENV TMPDIR=/tmp
 

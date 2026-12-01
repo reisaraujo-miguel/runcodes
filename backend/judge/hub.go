@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/runcodes/config"
 )
@@ -17,7 +21,7 @@ const (
 	subscriberBuffer = 64
 
 	// maxStreamAttempts bounds how many times the hub reconnects to the judge
-	// stream (resuming with ?from=<seq>) before giving up.
+	// stream (resuming from the last persisted sequence) before giving up.
 	maxStreamAttempts = 3
 
 	// terminalPersistAttempts bounds the in-line retries when persisting a
@@ -58,7 +62,7 @@ func hubLifetime() time.Duration {
 }
 
 /*
-Hub owns the single upstream judge SSE connection for one commit and fans its
+Hub owns the single upstream gRPC event stream for one commit and fans its
 events out to every connected client (tab). It persists each event before
 broadcasting it.
 */
@@ -223,36 +227,93 @@ func (h *Hub) run(ctx context.Context) {
 }
 
 /*
-stream reads one upstream connection until it ends or the commit finishes.
+decodeEvent turns one judge event into both representations the backend needs:
+the Event union that persistence reads, and the complete Server-Sent Events
+frame that the browser endpoints write verbatim. The frame is built from the
+same JSON payload, so the public stream keeps the judge's historical framing
+(event name, id and a single data line).
+*/
+func decodeEvent(message *judgev1.Event) (*Event, []byte, error) {
+	payload, err := formatEventJSON(message)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var event Event
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return nil, nil, err
+	}
+
+	frame := FormatSSEFrame(message.GetType(), message.GetSeq(), payload)
+
+	return &event, frame, nil
+}
+
+/*
+stream reads one upstream gRPC stream until it ends or the commit finishes.
 */
 func (h *Hub) stream(ctx context.Context) error {
-	resp, err := openEvents(ctx, h.commitID, h.lastSeq)
+	stream, err := openEvents(ctx, h.commitID, h.lastSeq)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 
-	return ParseSSE(resp.Body, func(frame SSEFrame) error {
-		if len(frame.Data) == 0 {
+	// The first frame of a connection may legitimately skip ahead: the judge's
+	// replay buffer is bounded, so frames older than lastSeq+1 may already be
+	// evicted. After that, a jump means frames were dropped for this subscriber
+	// (its bounded channel), and only a reconnect can replay them.
+	received := false
+
+	for {
+		message, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
 
-		var ev Event
-		if err := json.Unmarshal(frame.Data, &ev); err != nil {
-			slog.ErrorContext(ctx, "malformed judge event",
+		// The judge publishes per-commit topics; a mismatched event would corrupt
+		// another commit's rows, so it is dropped rather than persisted.
+		if message.GetCommitId() != h.commitID {
+			slog.ErrorContext(ctx, "judge sent an event for another commit",
 				slog.Int64("commit_id", h.commitID),
+				slog.Int64("event_commit_id", message.GetCommitId()),
+			)
+			continue
+		}
+
+		// The judge replays from the resume cursor; a duplicate would otherwise be
+		// persisted and forwarded twice.
+		if message.GetSeq() > 0 && message.GetSeq() <= h.lastSeq {
+			continue
+		}
+
+		if message.GetSeq() > 0 && received && message.GetSeq() != h.lastSeq+1 {
+			return fmt.Errorf(
+				"judge event sequence gap: got %d after %d",
+				message.GetSeq(), h.lastSeq,
+			)
+		}
+		received = true
+
+		event, frame, err := decodeEvent(message)
+		if err != nil {
+			slog.ErrorContext(ctx, "could not render judge event",
+				slog.Int64("commit_id", h.commitID),
+				slog.String("type", message.GetType()),
 				slog.String("error", err.Error()),
 			)
-			return nil
+			continue
 		}
 
-		if err := h.handleEvent(ctx, &ev, frame.Data); err != nil {
+		if err := h.handleEvent(ctx, event, frame); err != nil {
 			// Any persistence failure is fatal to this connection: report it so
 			// run reconnects from lastSeq and the judge replays the event, instead
 			// of advancing the cursor past an event that was never durably stored.
 			slog.ErrorContext(ctx, "failed to persist judge event",
 				slog.Int64("commit_id", h.commitID),
-				slog.String("type", ev.Type),
+				slog.String("type", event.Type),
 				slog.String("error", err.Error()),
 			)
 			return err
@@ -260,12 +321,10 @@ func (h *Hub) stream(ctx context.Context) error {
 
 		// Advance the resume cursor only after the event was persisted, so a
 		// failed event is replayed on reconnect.
-		if ev.Seq > h.lastSeq {
-			h.lastSeq = ev.Seq
+		if message.GetSeq() > h.lastSeq {
+			h.lastSeq = message.GetSeq()
 		}
-
-		return nil
-	})
+	}
 }
 
 /*
@@ -279,7 +338,7 @@ Only `finished` is terminal. The judge sends `error` as a diagnostic and then a
 `finished` carrying the real status (for example `timeout`); closing the hub on
 `error` would discard that status and leave the commit as `server_error`.
 */
-func (h *Hub) handleEvent(ctx context.Context, ev *Event, raw []byte) error {
+func (h *Hub) handleEvent(ctx context.Context, ev *Event, frame []byte) error {
 	if ev.Type != "finished" {
 		// A non-terminal event (status, compilation, case_result, error) is
 		// persisted before broadcast and must not be lost: return the failure
@@ -299,13 +358,13 @@ func (h *Hub) handleEvent(ctx context.Context, ev *Event, raw []byte) error {
 					slog.String("type", ev.Type),
 					slog.String("error", err.Error()),
 				)
-				h.broadcast(FormatSSEFrame(ev.Type, ev.Seq, raw))
+				h.broadcast(frame)
 				return nil
 			}
 			return err
 		}
 
-		h.broadcast(FormatSSEFrame(ev.Type, ev.Seq, raw))
+		h.broadcast(frame)
 		return nil
 	}
 
@@ -317,7 +376,7 @@ func (h *Hub) handleEvent(ctx context.Context, ev *Event, raw []byte) error {
 	}
 
 	h.setTerminal()
-	h.broadcast(FormatSSEFrame(ev.Type, ev.Seq, raw))
+	h.broadcast(frame)
 	h.finish()
 	return nil
 }

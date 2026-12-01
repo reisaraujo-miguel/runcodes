@@ -11,14 +11,20 @@ with **rootless Podman** instead of Docker.
 
 It is **compute-only**: it claims queued commits from PostgreSQL, reads its
 inputs from SeaweedFS, runs the matching language container, grades the output,
-and streams events to the backend over SSE. It never writes results or uploads
-artifacts; the backend owns all persistence.
+and streams typed events to the backend over gRPC. It never writes results or
+uploads artifacts; the backend owns all persistence.
+
+The wire contract is the shared `proto/` module: `proto/judge/v1/judge.proto`
+defines `runcodes.judge.v1.JudgeService` and the typed event messages, and both
+services import the generated Go bindings through a local `replace` directive.
+The bindings are checked in; run `make proto` after editing the `.proto`.
 
 ## How a submission flows
 
-1. The backend registers a `queued` commit — committed, so the claim can see it —
-   uploads the source and test-case files to SeaweedFS, and only then calls
-   `POST /v1/runs/{id}` to wake the judge.
+1. The backend validates the submission, uploads the source to SeaweedFS,
+   inserts the `queued` commit and commits the transaction. It then calls the
+   `Wake` RPC to nudge the judge; the wake is best effort, because the durable
+   queue claims the run even when the nudge is lost.
 2. A worker claims the commit from PostgreSQL with
    `SELECT ... FOR UPDATE SKIP LOCKED`, writing only the claim
    (`status = compiling`, `compilation_started = now()`). At most
@@ -28,11 +34,11 @@ artifacts; the backend owns all persistence.
    `compilation.start/done` and `run.start/done` milestones.
 4. Every status change, per-case verdict and the terminal `finished` event is
    published to a replayable, per-commit event log. The backend consumes it with
-   `GET /v1/runs/{id}/events`.
+   the `Events` server stream, resuming after the last sequence it persisted.
 
 ```mermaid
 flowchart TD
-    Wake["POST /v1/runs/{id}"] --> Poll["Poll loop"]
+    Wake["Wake(commit_id) gRPC"] --> Poll["Poll loop"]
     Poll --> Claim["Claim queued commit<br/>FOR UPDATE SKIP LOCKED"]
     Claim --> Prepare["Prepare workspace<br/>download source + cases"]
     Prepare --> Container["Run language container<br/>rootless Podman"]
@@ -41,7 +47,7 @@ flowchart TD
     Compile -->|yes| Cases["Run and grade each case"]
     Cases --> Done["finished event"]
     CompErr --> Done
-    Done --> Events["Per-commit event log (SSE)"]
+    Done --> Events["Per-commit event log<br/>Events gRPC stream"]
 ```
 
 ## The queue
@@ -63,9 +69,9 @@ The judge only ever writes this claim. Postgres keeps the row safe across judge
 crashes and allows multiple judge instances to claim different commits without
 coordination.
 
-The poll loop wakes on `POST /v1/runs/{id}` (idempotent) and otherwise polls
-every `JUDGE_POLL_INTERVAL` (default 1s). The wake endpoint is an optimization;
-the durable queue does the real work.
+The poll loop wakes on the `Wake` RPC (idempotent) and otherwise polls every
+`JUDGE_POLL_INTERVAL` (default 1s). The wake call is an optimization; the
+durable queue does the real work.
 
 The ordering matters: the claim reads committed rows, so the backend wakes the
 judge **after** committing. A wake sent while the row is still in an open
@@ -94,14 +100,25 @@ stateDiagram-v2
 `completed`, `uncompleted`, `compilation_error`, `server_error`, or `timeout`.
 The score is a percentage in `[0, 100]`.
 
-## Endpoints
+## API
+
+The service-to-service surface is gRPC on `JUDGE_ADDR` (default `:9000`). The
+same port also serves the HTTP liveness and readiness probes through a protocol
+multiplexer (cmux); ports do not change from the pre-migration deployment.
+
+| RPC | Description |
+| --- | --- |
+| `runcodes.judge.v1.JudgeService/Ready` | PostgreSQL + Podman reachable; `Unavailable` names the failed dependency |
+| `runcodes.judge.v1.JudgeService/Wake` | nudge the poll loop for a commit; idempotent |
+| `runcodes.judge.v1.JudgeService/Events` | replayable server stream of typed events (`from_seq` resumes) |
+| `grpc.health.v1.Health/Check` | standard gRPC health service; public |
+
+The HTTP probes are infrastructure endpoints, not application traffic:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/healthz` | liveness |
-| GET | `/readyz` | PostgreSQL + Podman reachable (backend pre-check) |
-| POST | `/v1/runs/{id}` | wake the poll loop for a commit |
-| GET | `/v1/runs/{id}/events` | replayable SSE stream (`?from=<seq>`) |
+| GET | `/healthz` | liveness (public) |
+| GET | `/readyz` | PostgreSQL + Podman, same check as `Ready` (public) |
 
 Generated files are not served by the judge: it uploads them to the
 `-outputfiles` bucket and the backend serves them to the author. The runner image
@@ -144,11 +161,13 @@ failures the judge stops publishing for that commit, logs why and finishes. The
 pending area is removed when the run closes, and the sweeper reclaims one left
 behind by a crashed judge.
 
-`/v1` requires `Authorization: Bearer $JUDGE_AUTH_TOKEN` (or
-`RUNCODES_JUDGE_TOKEN`). While no token is configured, every `/v1` request is
-refused with `503` instead of being served to anyone who can reach the port,
-because the API exposes other people's submissions and outputs. A local-only
-instance can opt out with `JUDGE_ALLOW_INSECURE=true`; the judge logs a warning.
+The `JudgeService` requires gRPC metadata
+`authorization: Bearer $JUDGE_AUTH_TOKEN` (or `RUNCODES_JUDGE_TOKEN`). While no
+token is configured, every `JudgeService` RPC returns `Unavailable` instead of
+being served to anyone who can reach the port, because the API exposes other
+people's submissions and outputs. A local-only instance can opt out with
+`JUDGE_ALLOW_INSECURE=true`; the judge logs a warning. The standard health
+service and the HTTP probes stay public.
 
 The full event schema is in [Judge API](../api/judge.md).
 
@@ -401,13 +420,14 @@ memory controller or the container image is older than the report key.
 | Container never prints its first milestone | `server_error` plus an `alert` to the administrators |
 | Wall-clock budget exceeded | `timeout` |
 | Harness exits non-zero after `run.done` | `server_error` |
-| Podman unavailable | `/readyz` fails; the backend refuses new submissions |
+| Podman unavailable | `Ready` fails and `/readyz` returns 503; the backend refuses new submissions |
 | Judge crashes mid-run | row stays claimed; the backend's sweeper marks it `server_error` |
 | Finished run older than `JUDGE_EVENT_RETENTION` | events evicted; backend serves persisted state |
 
 Finished runs remain replayable in memory for `JUDGE_EVENT_RETENTION` (default
-10 minutes) after they finish. After that, clients must read the terminal state
-from the backend's database.
+10 minutes) after they finish, which is what lets a reconnecting backend replay
+the events it missed. After that, the backend's persisted state is the only
+source.
 
 ## Alerts
 
@@ -511,6 +531,9 @@ instead. Useful overrides:
 The judge emits traces, metrics and logs when
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set:
 
+- gRPC server spans (`otelgrpc`) for `Ready`, `Wake` and `Events`, so a backend
+  call appears in Tempo as
+  `runcodes.judge.v1.JudgeService/<method>`, with the backend's trace context;
 - `judge.process_commit` root span per claim, with `runcodes.commit.id`;
 - `judge.prepare_workspace`, `judge.run_container`, and one
   `judge.grade_test_case` span per test case (case id, verdict, CPU time, memory);
@@ -522,7 +545,9 @@ The judge emits traces, metrics and logs when
 
 ## Related pages
 
-- [Judge API](../api/judge.md) — exact event schemas and endpoints.
+- [Judge API](../api/judge.md) — the gRPC service, status codes and event messages.
+- [`proto/judge/v1/judge.proto`](https://github.com/reisaraujo-miguel/runcodes/blob/main/proto/judge/v1/judge.proto)
+  — the shared contract; regenerate the checked-in bindings with `make proto`.
 - [Runner images & monitor](./runners-and-monitor.md) — the other half of the
   contract.
 - [Judge configuration](../reference/configuration.md#judge) — every variable.

@@ -59,7 +59,7 @@ original compiler engine and language images lived in separate repositories
 | ----------- | ----------- | ----------------------------------------- | -------------------------------------------------- |
 | Frontend    | `frontend/` | React 19, Vite, TypeScript, Tailwind, Bun | The web client: auth, classes, exercises, editor.  |
 | Backend API | `backend/`  | Go, chi, PostgreSQL, JWT, S3              | Auth, classes, submissions, SSE relay.              |
-| Judge       | `judge/`    | Go, rootless Podman, PostgreSQL, S3       | Claims queued commits, executes and grades them.    |
+| Judge       | `judge/`    | Go, rootless Podman, PostgreSQL, S3       | Claims queued commits, executes and grades them; gRPC API. |
 | Runners     | `runners/`  | Container image per language              | The image a submission is compiled and run in.      |
 | Monitor     | `monitor/`  | C                                         | Enforces limits and reports runtime for one process. |
 | Database    | `database/` | PostgreSQL                                | Schema, seeds, migrations and legacy import.        |
@@ -98,6 +98,7 @@ extension and image matrix.
 ├── backend/          Go API (auth, offerings, submissions, SSE relay)
 ├── frontend/         React client served by Caddy
 ├── judge/            Execution engine (rootless Podman)
+├── proto/            Shared backend ↔ judge gRPC contract and generated bindings
 ├── runners/          Language images the judge runs submissions in
 ├── monitor/          In-container process monitor (limits, timing, report)
 ├── database/         PostgreSQL schema, seeds, migrations and legacy import
@@ -117,7 +118,8 @@ The platform is built around a few boundaries that explain most of its design:
 
 1. **Persistence and execution are separate.** The backend owns every database
    write and every object-store upload. The judge is compute-only: it claims a
-   commit, executes it, and streams events. It never writes results.
+   commit, executes it, and streams typed events to the backend over gRPC. It
+   never writes results.
 2. **PostgreSQL is the queue.** A submission is durable before any worker sees
    it. Claiming uses `FOR UPDATE SKIP LOCKED`, which is crash-safe and safe
    across multiple judge instances.

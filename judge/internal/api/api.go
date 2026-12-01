@@ -1,23 +1,41 @@
-// Package api exposes the judge's HTTP surface: readiness probes, the run
-// wake-up endpoint and the replayable SSE event stream the backend consumes.
+// Package api exposes the judge's service-to-service surface: the gRPC
+// JudgeService the backend consumes, plus the HTTP liveness and readiness
+// probes used by orchestrators and the blackbox exporter. Only the probes are
+// HTTP; every backend request is gRPC.
 package api
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
-	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
+
+	"github.com/soheilhy/cmux"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/judge/internal/config"
 	"github.com/runcodes-icmc/judge/internal/events"
 	"github.com/runcodes-icmc/judge/internal/telemetry"
+)
+
+const (
+	// readyTimeout bounds one readiness check, whether it comes from the backend
+	// over gRPC or from an orchestrator over HTTP.
+	readyTimeout = 3 * time.Second
+
+	// shutdownTimeout bounds graceful shutdown. A backend stream can stay open
+	// for the life of a run, so the process cannot wait for every client.
+	shutdownTimeout = 20 * time.Second
 )
 
 // DBHealth reports whether Postgres is reachable.
@@ -30,14 +48,17 @@ type RuntimeHealth interface {
 	Ready(ctx context.Context) error
 }
 
-// Server wires the HTTP handlers.
+// Server wires the gRPC service and the HTTP health probes.
 type Server struct {
+	judgev1.UnimplementedJudgeServiceServer
+
 	cfg     *config.Config
 	store   DBHealth
 	runtime RuntimeHealth
 	hub     *events.Hub
 	wake    func()
 	logger  *slog.Logger
+	health  *health.Server
 }
 
 // New builds a Server.
@@ -49,203 +70,211 @@ func New(
 	wake func(),
 	logger *slog.Logger,
 ) *Server {
-	return &Server{cfg: cfg, store: st, runtime: runtime, hub: hub, wake: wake, logger: logger}
+	healthServer := health.NewServer()
+	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+
+	return &Server{
+		cfg:     cfg,
+		store:   st,
+		runtime: runtime,
+		hub:     hub,
+		wake:    wake,
+		logger:  logger,
+		health:  healthServer,
+	}
 }
 
-// Router returns the handler. `/healthz` and `/readyz` are public so container
-// orchestrators can probe them; everything under `/v1` requires the shared
-// bearer token when one is configured.
-func (s *Server) Router() http.Handler {
-	r := chi.NewRouter()
-	r.Use(telemetry.HTTPMiddleware(r))
-	r.Use(telemetry.TraceContextMiddleware)
-	r.Use(telemetry.HTTPMetricsMiddleware())
-	r.Use(middleware.Recoverer)
+// GRPC builds the gRPC server. The standard health service is public, like the
+// HTTP probes; every JudgeService RPC requires the shared bearer token.
+func (s *Server) GRPC() *grpc.Server {
+	server := grpc.NewServer(
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
+		// Recovery sits inside the trace interceptor (so a panic is logged with
+		// the request trace id) and outside auth/handlers, so one panicking RPC
+		// cannot take the judge and every other in-flight run down with it.
+		grpc.ChainUnaryInterceptor(
+			telemetry.UnaryTraceInterceptor(),
+			s.recoverUnary,
+			s.unaryAuth,
+		),
+		grpc.ChainStreamInterceptor(
+			telemetry.StreamTraceInterceptor(),
+			s.recoverStream,
+			s.streamAuth,
+		),
+		grpc.MaxRecvMsgSize(judgev1.MaxMessageBytes),
+		grpc.MaxSendMsgSize(judgev1.MaxMessageBytes),
+		// Backend streams are long-lived and mostly idle between events; HTTP/2
+		// keepalive detects a peer that vanished without closing the stream.
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    2 * time.Minute,
+			Timeout: 20 * time.Second,
+		}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+	)
 
-	r.Get("/healthz", s.handleHealth)
-	r.Get("/readyz", s.handleReady)
+	judgev1.RegisterJudgeServiceServer(server, s)
+	healthpb.RegisterHealthServer(server, s.health)
 
-	r.Group(func(r chi.Router) {
-		r.Use(s.auth)
-		r.Post("/v1/runs/{id}", s.handleWake)
-		r.Get("/v1/runs/{id}/events", s.handleEvents)
-	})
-	return r
+	return server
 }
 
-// auth is a middleware that checks the Authorization header for a bearer token.
-//
-// The judge executes untrusted code and serves other people's submissions and
-// outputs, so a deployment with no token fails CLOSED: without JUDGE_AUTH_TOKEN
-// every /v1 request is refused. Set JUDGE_ALLOW_INSECURE=true to opt out, which
-// is only appropriate for a local instance that is not reachable by anyone else.
-func (s *Server) auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AuthToken == "" {
-			if s.cfg.AllowInsecureAPI {
-				next.ServeHTTP(w, r)
-				return
-			}
+// Serve listens on the configured address and serves the gRPC service and the
+// HTTP health probes until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context) error {
+	lis, err := net.Listen("tcp", s.cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", s.cfg.Addr, err)
+	}
 
-			s.logger.ErrorContext(r.Context(),
-				"refusing a request: JUDGE_AUTH_TOKEN is not set",
-				"path", r.URL.Path,
-			)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error": "judge is not configured: set JUDGE_AUTH_TOKEN (or JUDGE_ALLOW_INSECURE=true for a local instance)",
-			})
-			return
+	return s.ServeListener(ctx, lis)
+}
+
+/*
+ServeListener serves on an existing listener until ctx is cancelled. Both
+protocols share one port: cmux routes HTTP/2 gRPC requests to the gRPC server
+and HTTP/1.1 probes to the health handler, so the judge keeps a single
+address in every deployment.
+*/
+func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
+	mux := cmux.New(lis)
+	// Protocol sniffing reads before any HTTP/gRPC deadline applies, so bound
+	// it the way http.Server.ReadHeaderTimeout used to: a client that sends
+	// nothing must not hold a goroutine and a file descriptor forever.
+	mux.SetReadTimeout(10 * time.Second)
+	grpcLis := mux.MatchWithWriters(
+		cmux.HTTP2MatchHeaderFieldSendSettings("content-type", "application/grpc"),
+	)
+	httpLis := mux.Match(cmux.HTTP1Fast())
+
+	grpcServer := s.GRPC()
+	healthServer := &http.Server{
+		Handler:           s.HealthHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	serverErr := make(chan error, 3)
+	go func() {
+		if err := grpcServer.Serve(grpcLis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			serverErr <- fmt.Errorf("gRPC server: %w", err)
 		}
-
-		token := ""
-
-		// check the Authorization header for a bearer token
-		if h := r.Header.Get("Authorization"); len(h) > 7 && h[:7] == "Bearer " {
-			token = h[7:]
+	}()
+	go func() {
+		if err := healthServer.Serve(httpLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- fmt.Errorf("health server: %w", err)
 		}
-
-		// compare the token in constant time to prevent timing attacks
-		if subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.AuthToken)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
+	}()
+	go func() {
+		if err := mux.Serve(); err != nil && !errors.Is(err, net.ErrClosed) {
+			serverErr <- fmt.Errorf("protocol mux: %w", err)
 		}
+	}()
 
-		next.ServeHTTP(w, r)
-	})
-}
+	var serveErr error
+	select {
+	case <-ctx.Done():
+		s.logger.Info("shutdown requested")
+	case serveErr = <-serverErr:
+		s.logger.Error("judge server failed", "error", serveErr)
+	}
 
-// handleHealth responds with a 200 OK if the server is running.
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
-}
+	// Stop reporting healthy while the remaining streams and probes drain.
+	s.health.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 
-// handleReady responds with a 200 OK if the server is ready to accept requests.
-func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	// check if the database is reachable
-	if err := s.store.Ping(ctx); err != nil {
-		s.logger.Warn("readiness: database unavailable", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "database unavailable"})
-		return
+	// GracefulStop waits for in-flight streams; bound that wait, then force it.
+	grpcDone := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(grpcDone)
+	}()
+	select {
+	case <-grpcDone:
+	case <-shutdownCtx.Done():
+		s.logger.Warn("gRPC shutdown deadline reached; forcing it")
+		grpcServer.Stop()
+		<-grpcDone
 	}
 
-	// check if the container runtime is reachable
-	if err := s.runtime.Ready(ctx); err != nil {
-		s.logger.Warn("readiness: podman unavailable", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "podman unavailable"})
-		return
+	if err := healthServer.Shutdown(shutdownCtx); err != nil {
+		s.logger.Warn("health shutdown error", "error", err)
 	}
+	mux.Close()
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	return serveErr
 }
 
-// handleWake is called by the backend to wake up the judge to process a new commit.
-func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
-	// parse the commit ID from the URL
-	id, err := commitID(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+// Ready reports whether the judge can run a submission. The backend calls it
+// before registering one; a dependency failure is an Unavailable status.
+func (s *Server) Ready(
+	ctx context.Context, _ *judgev1.ReadyRequest,
+) (*judgev1.ReadyResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+
+	if err := s.checkReadiness(ctx); err != nil {
+		return nil, statusUnavailable(err)
+	}
+
+	return &judgev1.ReadyResponse{Status: statusOK}, nil
+}
+
+// Wake is called by the backend to wake up the judge to process a new commit.
+func (s *Server) Wake(
+	_ context.Context, req *judgev1.WakeRequest,
+) (*judgev1.WakeResponse, error) {
+	if req.GetCommitId() <= 0 {
+		return nil, invalidCommitID()
 	}
 
 	s.wake()
 
-	writeJSON(w, http.StatusAccepted, map[string]any{"commit_id": id, "status": "accepted"})
+	return &judgev1.WakeResponse{
+		CommitId: req.GetCommitId(),
+		Accepted: true,
+	}, nil
 }
 
-// handleEvents streams the replayable event log of one commit as SSE.
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	id, err := commitID(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+// Events streams the replayable event log of one commit. The backlog after
+// `from_seq` is sent before the live frames, so a reconnecting backend neither
+// loses nor duplicates an event. The stream ends after the terminal `finished`
+// event, or when the topic closes.
+func (s *Server) Events(
+	req *judgev1.EventsRequest, stream judgev1.JudgeService_EventsServer,
+) error {
+	if req.GetCommitId() <= 0 {
+		return invalidCommitID()
 	}
 
-	// check if the ResponseWriter supports flushing, which is required for SSE
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
-		return
-	}
-
-	// parse the "from" query parameter, which indicates the starting sequence number for events
-	from := int64(0)
-	if v := r.URL.Query().Get("from"); v != "" {
-		if parsed, err := strconv.ParseInt(v, 10, 64); err == nil {
-			from = parsed
-		}
-	}
-
-	// subscribe to the event hub for the given commit ID and starting sequence number
-	sub := s.hub.Subscribe(id, from)
+	sub := s.hub.Subscribe(req.GetCommitId(), req.GetFromSeq())
 	defer sub.Cancel()
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	// write any backlog events that were emitted before the subscription was created
 	for _, frame := range sub.Backlog {
-		writeFrame(w, frame)
-	}
-	flusher.Flush()
-
-	// if the subscription is already done (e.g., the commit has finished processing), return immediately
-	if sub.Done {
-		return
-	}
-
-	// set up a heartbeat ticker to send periodic pings to keep the connection alive
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	// enter a loop to listen for context cancellation, heartbeat ticks, or new events from the subscription channel
-	ctx := r.Context()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-heartbeat.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
-		case frame, ok := <-sub.Ch:
-			if !ok {
-				// the subscription channel is closed, meaning no more events will be sent
-				return
-			}
-
-			// write the event frame to the response
-			writeFrame(w, frame)
-			flusher.Flush()
+		if err := stream.Send(frame.Event); err != nil {
+			return err
 		}
 	}
-}
 
-// commitID extracts and validates the commit ID from the URL parameters.
-func commitID(r *http.Request) (int64, error) {
-	// parse the commit ID from the URL parameter and ensure it's a positive integer
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, fmt.Errorf("invalid commit id")
+	if sub.Done {
+		return nil
 	}
 
-	return id, nil
-}
-
-// writeFrame writes a single SSE frame to the response writer.
-func writeFrame(w http.ResponseWriter, frame events.Frame) {
-	_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Seq, frame.Name, frame.Data)
-}
-
-// writeJSON writes a JSON response with the given status code and body.
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	for {
+		select {
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		case frame, ok := <-sub.Ch:
+			if !ok {
+				return nil
+			}
+			if err := stream.Send(frame.Event); err != nil {
+				return err
+			}
+		}
+	}
 }

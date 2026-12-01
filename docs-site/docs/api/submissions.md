@@ -52,7 +52,7 @@ and another user's tenth submission to this one, also report `10`.
 | `500` | server error |
 | `503` | judge or object storage unavailable |
 
-The backend checks `/readyz` on the judge **before** uploading or inserting
+The backend calls the judge's `Ready` RPC **before** uploading or inserting
 anything. If the judge is unreachable, no row is created and the API answers
 `503`.
 
@@ -82,7 +82,7 @@ The stream:
 2. checks whether the submission generated files and advertises them to the owner;
 3. ends if the commit is already terminal;
 4. otherwise relays live judge events and sends `: ping` every 15 seconds;
-5. ends on the terminal `finished`/`error` event or when the client disconnects.
+5. ends on the terminal `finished` event or when the client disconnects.
 
 ### Snapshot
 
@@ -148,7 +148,7 @@ WebSocket.
 | `timings` | `type`, `commit_id`, `seq`, `phases[]`; phase names, durations and optional CPU/memory, persisted by the backend |
 | `artifact` | `type`, `commit_id`, `seq`, `kind`, `url`; per-case: `test_case_id`, `state` (`pending`, `ready`, `failed`), `reason` and `limit_bytes` on a failure |
 | `finished` | `type`, `commit_id`, `seq`, `status`, `num_correct_cases`, `score`, `compilation_message`, `compilation_error`, `started_at`, `finished_at` |
-| `error` | `type`, `commit_id`, `seq`, `message`; the stream ends |
+| `error` | `type`, `commit_id`, `seq`, `message`; a diagnostic, not terminal — the run still ends with `finished` |
 
 `cpu_time` is measured CPU time (container cgroup, with a direct-child rusage
 fallback); `wall_time` is the command's wall clock. The exercise's
@@ -176,8 +176,9 @@ every 10 ms; it is a comparison signal, not pure RSS.
 - `seq` is per-commit and monotonically increasing.
 - Persisted events are forwarded in order; a reconnect starts from a fresh
   snapshot rather than replaying from an arbitrary point.
-- The judge's own event log supports `?from=<seq>` for the backend's internal
-  subscription. The public backend endpoint does not expose `from`.
+- The judge's `Events` gRPC stream takes `from_seq` for the backend's internal
+  subscription, which resumes after the last sequence it persisted. The public
+  backend endpoint does not expose a cursor.
 
 ## `GET /submissions/{id}/source`
 

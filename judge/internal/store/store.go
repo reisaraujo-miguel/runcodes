@@ -65,7 +65,8 @@ func NewWithDB(db *sql.DB) *Store { return &Store{db: db} }
 // Close releases the pool.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Ping reports whether Postgres is reachable (used by /readyz).
+// Ping reports whether Postgres is reachable (used by the Ready RPC and
+// the /readyz HTTP probe).
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 // QueueStats reports how many commits are waiting and how long the oldest one

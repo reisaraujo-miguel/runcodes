@@ -1,0 +1,19 @@
+# The application images are built from the repository root because the backend
+# and the judge share the gRPC contract module in proto/. Only the directories
+# those Dockerfiles copy are part of the build context; everything else (the
+# frontend, runners, docs, local state) stays out.
+*
+!proto
+!backend
+!judge
+
+# Local secrets and build outputs never belong in an image layer. The .env files
+# are development values; deployments pass configuration at runtime.
+backend/.env
+backend/.env.*
+backend/bin
+backend/backend
+judge/.env
+judge/.env.*
+judge/bin
+judge/judge

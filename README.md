@@ -21,7 +21,7 @@ The original compiler engine and language images live in separate repositories
 | --- | --- | --- | --- |
 | Frontend | `frontend/` | React, Vite, TypeScript, Tailwind, Bun | Web client, editor, live results |
 | Backend API | `backend/` | Go, chi, PostgreSQL, JWT, S3 | Auth, classes, submissions, SSE relay |
-| Judge | `judge/` | Go, rootless Podman, PostgreSQL, S3 | Claims, executes and grades submissions |
+| Judge | `judge/` | Go, rootless Podman, PostgreSQL, S3 | gRPC API; claims, executes and grades submissions |
 | Runners | `runners/` | Container image per language | Compilation and execution environment |
 | Monitor | `monitor/` | C | Per-process limits and runtime report |
 | Database | `database/` | PostgreSQL | Schema, seeds, migrations, legacy import |
@@ -58,8 +58,11 @@ podman compose up --build    # Podman
 | --- | --- |
 | Frontend | <http://localhost:8080> |
 | smtp4dev (caught mail) | <http://localhost:8081> |
-| Judge | <http://localhost:9000> (loopback) |
+| Judge | <http://localhost:9000> (loopback; gRPC API + HTTP health probes) |
 | SeaweedFS | <http://localhost:8333> (loopback) |
+
+The judge port is not a browser URL. It serves the internal gRPC API consumed by
+the backend plus the public `/healthz` and `/readyz` HTTP infrastructure probes.
 
 The seeded `admin@admin.com` account has no password. The first login, account
 verification and troubleshooting steps are in
@@ -80,8 +83,9 @@ cd frontend && bun install && bun run dev
 
 Use `podman compose up -d database seaweed redis smtp4dev` (or
 `docker compose up -d database seaweed redis smtp4dev`) for the dependencies,
-and point the backend's S3, Redis and judge URLs at `127.0.0.1` (the Compose
-environment uses service names that only resolve inside the network). See
+and point the backend's S3, Redis and judge target (`RUNCODES_JUDGE_ADDR`, a gRPC
+`host:port`, not a URL) at `127.0.0.1` (the Compose environment uses service names
+that only resolve inside the network). See
 [Contributing](CONTRIBUTING.md) for tests, hooks and database changes.
 
 ## Deployment

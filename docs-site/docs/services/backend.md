@@ -16,8 +16,8 @@ the browser.
   role and class-relation checks on every route.
 - **Classes and exercises** — offerings, enrollments, exercises, test cases and
   file metadata.
-- **Submissions** — validate the upload, check the judge, upload the source to
-  SeaweedFS, insert the queued commit, wake the judge.
+- **Submissions** — validate the upload, check the judge's `Ready` RPC, upload
+  the source to SeaweedFS, insert the queued commit, send the `Wake` RPC.
 - **Event persistence and relay** — persist judge events, serve snapshots, relay
   live SSE to the browser.
 - **Reconciliation** — a background sweeper marks stale `compiling`/`running`
@@ -41,7 +41,7 @@ backend/
 ├── database/          connection pool, InitDB
 ├── cache/             optional Redis cache (no-op when unreachable)
 ├── storage/           SeaweedFS S3 client and bucket helpers
-├── judge/             judge HTTP client, SSE hub, reconciliation
+├── judge/             gRPC client, wire rendering, stream hub, reconciliation
 ├── mailer/            SMTP client
 ├── validation/        input validation, JWT setup
 └── telemetry/         OpenTelemetry, pprof, logging
@@ -113,15 +113,18 @@ A malformed payload is logged with a replayable `curl` command (the
 
 1. caps the multipart body at 10 MiB + 1 MiB of overhead;
 2. validates the exercise, deadline and file extension;
-3. calls the judge's `/readyz` — if it fails, returns `503` **before** creating
+3. calls the judge's `Ready` RPC — if it fails, returns `503` **before** creating
    anything;
 4. uploads the source to the `<prefix>-commits` bucket;
-5. opens a transaction, inserts the `queued` commit, calls the judge's wake
-   endpoint, and commits only if the wake succeeded;
-6. on any failure, rolls back and deletes the uploaded object.
+5. opens a transaction, inserts the `queued` commit, freezes its limits and
+   commits it;
+6. sends the judge's `Wake` RPC with a 5-second timeout. A failure is logged, not
+   returned: the commit is durable and the poll loop will claim it;
+7. starts consuming the judge's `Events` stream immediately, so events are
+   persisted even before a browser watches.
 
-The ordering is deliberate: the judge must never see a commit it cannot be woken
-for. If the wake fails, both the row and the object are removed.
+Only a failure before the row exists (the upload or the insert) rolls back and
+deletes the uploaded object. Once the commit exists, the submission is accepted.
 
 `GET /api/v1/submissions/{id}/events`:
 
@@ -129,7 +132,9 @@ for. If the wake fails, both the row and the object are removed.
 - loads the persisted snapshot (commit, case results, artifacts);
 - checks whether the submission generated files and advertises them to the owner;
 - writes the `snapshot` event and, if the commit is not terminal, subscribes to
-  the judge's SSE stream and relays events;
+  the commit's event hub and relays its frames. The hub consumes the judge's
+  `Events` gRPC server stream and re-renders each typed event into the same JSON
+  frame the browser has always received;
 - sends a `: ping` comment every 15 seconds;
 - ends when the commit reaches a terminal state.
 
@@ -168,7 +173,7 @@ queued commits immediately.
 | Endpoint | Behaviour |
 | --- | --- |
 | `GET /healthz` | process liveness; always `200` when the process is up |
-| `GET /readyz` | checks PostgreSQL (required) and the judge (informational) |
+| `GET /readyz` | checks PostgreSQL (required) and the judge (informational, via the `Ready` gRPC) |
 
 `/readyz` returns `503` only when PostgreSQL is unavailable. The judge is reported
 as `ok` or `unavailable` in the body; a judge outage breaks submissions and
@@ -195,6 +200,11 @@ naming the variable. Required values are `RUNCODES_API_PORT`,
 drops the `Secure` flag from the session cookie for plain-HTTP localhost.
 Request/response bodies are logged only in debug mode and only when asked.
 
+The judge is reached over gRPC at `RUNCODES_JUDGE_ADDR` (default `judge:9000`);
+the backend talks to it only over gRPC, and the judge's only HTTP endpoints are
+the public liveness/readiness probes. The legacy `RUNCODES_JUDGE_URL` is still
+accepted as a fallback. `RUNCODES_JUDGE_TOKEN` is the shared bearer token.
+
 See [Configuration](../reference/configuration.md#backend) for the full table.
 
 ## Cache and storage
@@ -218,8 +228,9 @@ SeaweedFS is accessed over the S3 API with four buckets derived from
 The backend is instrumented but exports nothing unless
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
-- Inbound HTTP spans (`otelchi`), outbound judge/S3 HTTP spans (`otelhttp`) and
-  database spans (`otelsql`).
+- Inbound HTTP spans (`otelchi`), gRPC client spans for the judge (`otelgrpc`,
+  `rpc.system=grpc`, e.g. `runcodes.judge.v1.JudgeService/Ready`), outbound S3
+  HTTP spans (`otelhttp`) and database spans (`otelsql`).
 - HTTP metrics use the chi **route pattern** (`/api/v1/exercises/{id}`) rather
   than the raw path, keeping cardinality bounded.
 - Responses include `TraceId` (32 hex characters) and `X-Trace-Sampled`.

@@ -28,13 +28,18 @@ flowchart TD
     Backend -->|"register commit"| DB
     Backend -->|"upload source"| S3
     Backend -->|"cache · optional"| Redis
-    Backend -->|"readyz · wake · subscribe"| Judge
+    Backend -->|"gRPC Ready · Wake · Events"| Judge
     Judge -->|"claim queued commits"| DB
     Judge -->|"read source and cases"| S3
     Judge -->|"rootless podman"| Containers
-    Judge -->|"status and results"| Backend
     Backend -->|"SSE relay"| Caddy
 ```
+
+The backend and the judge are separate Go modules that share one gRPC contract
+module, `proto/` (`github.com/runcodes-icmc/runcodes/proto`). Both import it
+through a local `replace` directive, so `proto/judge/v1/judge.proto` is the one
+definition of the service and the typed events. The generated bindings are
+checked in and regenerated with `make proto`.
 
 Only the frontend is published on a network interface in the local stack. The
 backend, judge, SeaweedFS, database and mail catcher are bound to loopback. In
@@ -47,7 +52,7 @@ binds to a private node address.
 | --- | --- | --- | --- |
 | Frontend (Caddy) | public edge | TLS, the SPA bundle, `/api/*` and `/otel/v1/traces` proxying | application state |
 | Backend | edge / app host | authentication, authorization, all Postgres writes, all S3 uploads, SSE relay | code execution |
-| Judge | compute host | claiming commits, container lifecycle, grading, event stream | persistence, artifacts |
+| Judge | compute host | claiming commits, container lifecycle, grading, typed gRPC event stream | persistence, artifacts |
 | PostgreSQL | data host | users, classes, exercises, commits, results, queue | files, source code |
 | SeaweedFS | data host | submitted source, test-case I/O, exercise files, generated files | relational data |
 | Redis | data host | cached responses | durable data |
@@ -59,12 +64,13 @@ binds to a private node address.
 1. The client uploads a source file to `POST /api/v1/submissions` as a multipart
    form (`exercise_id`, `file`; 10 MiB cap).
 2. The backend validates the exercise, the deadline and the file extension,
-   checks that the judge's `/readyz` is healthy, and uploads the source to the
+   checks that the judge's `Ready` RPC is healthy, and uploads the source to the
    `<prefix>-commits` bucket in SeaweedFS.
-3. In a single transaction, the backend inserts a `queued` commit and wakes the
-   judge with `POST /v1/runs/{id}` **before committing**. If the wake fails, the
-   transaction is rolled back and the uploaded object is deleted, so a
-   submission is never registered without a judge that can run it.
+3. The backend commits a transaction that inserts the `queued` commit, then
+   sends the `Wake` RPC **after** the transaction commits, so the judge can see
+   the row. A failed wake is only logged: the commit is durable and the poll loop
+   will claim it, so the submission is accepted either way. A failure before the
+   row exists (the upload or the insert) deletes the uploaded object.
 4. A judge worker claims the commit from PostgreSQL with
    `SELECT ... FOR UPDATE SKIP LOCKED`, writing only the claim
    (`status = compiling`, `compilation_started = now()`). At most
@@ -76,13 +82,14 @@ binds to a private node address.
    image's harness reads `container.config`, deletes it before any submitted code
    runs, and emits milestone lines carrying a per-run nonce.
 7. Each test case is run through the monitor with the exercise's limits. The
-   judge grades the outputs and streams `status`, `compilation`, `case_result`,
-   `artifact` and `finished` events over SSE.
-8. The backend persists every event and relays it to the browser. The SSE stream
-   starts with a `snapshot` of the persisted state, so a reload reconnects and
-   catches up even after the judge has forgotten the run. The generated-file
-   listing is pushed over a separate WebSocket, which sends its own snapshot and
-   a final frame when the run ends; the results panel does not poll it.
+   judge grades the outputs and publishes `status`, `compilation`, `case_result`,
+   `timings`, `artifact` and `finished` events to its per-commit event log.
+8. The backend consumes the judge's `Events` server stream, persists every typed
+   event and relays it to the browser. The browser-facing SSE stream starts with
+   a `snapshot` of the persisted state, so a reload reconnects and catches up
+   even after the judge has forgotten the run. The generated-file listing is
+   pushed over a separate WebSocket, which sends its own snapshot and a final
+   frame when the run ends; the results panel does not poll it.
 
 ```mermaid
 sequenceDiagram
@@ -93,16 +100,17 @@ sequenceDiagram
     participant R as Runner
 
     B->>A: POST /api/v1/submissions (file)
-    A->>J: GET /readyz
+    A->>J: Ready (gRPC)
     A->>A: upload source to S3
-    A->>A: insert commit (queued)
-    A->>J: POST /v1/runs/{id} (wake)
+    A->>A: insert commit (queued) and commit
+    A->>J: Wake(commit_id) (gRPC, best effort)
+    A->>J: Events(commit_id, from_seq) server stream
     A-->>B: 201 {commit_id, events_url}
     J->>J: claim commit from PostgreSQL
     J->>J: download source and cases from S3
     J->>R: run container (no network)
     R-->>J: compilation and case milestones
-    J-->>A: SSE status / case_result / finished
+    J-->>A: Event stream: status / case_result / finished
     A->>A: persist event
     A-->>B: SSE relay
 ```

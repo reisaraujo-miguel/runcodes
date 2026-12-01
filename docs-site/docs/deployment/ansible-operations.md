@@ -260,8 +260,8 @@ ssh runcodes@203.0.113.11 \
   < runcodes-YYYY....dump
 ```
 
-After a restore, run `deploy-edge.yml` and `deploy-compute.yml`, verify `/readyz`
-and run a submission.
+After a restore, run `deploy-edge.yml` and `deploy-compute.yml`, verify the
+`/readyz` HTTP infra probes and run a submission.
 
 ### SeaweedFS
 
@@ -375,7 +375,11 @@ ssh runcodes@203.0.113.10 \
 Common cause: the app password changed in the vault but the data stage was not
 run. Run data, then compute/edge.
 
-### Judge `/readyz` returns 503 with "podman unavailable"
+### Judge `/readyz` HTTP probe returns 503 with "podman unavailable"
+
+`/readyz` is an infrastructure probe, not the API the backend calls: the backend
+uses the judge's `Ready` gRPC, which runs the same PostgreSQL and Podman check.
+The probe stays the quickest host-side way to diagnose the dependency.
 
 ```bash
 ssh runcodes@203.0.113.12

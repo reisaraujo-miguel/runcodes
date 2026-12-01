@@ -1,18 +1,24 @@
 // Package events provides the in-memory, replayable per-commit event bus that
-// backs the SSE endpoint. It is the only thing the backend needs to observe a
-// run: the judge publishes status transitions, per-case results and the
-// terminal `finished` event here.
+// backs the judge's gRPC event stream. It is the only thing the backend needs to
+// observe a run: the judge publishes status transitions, per-case results and
+// the terminal `finished` event here.
 package events
 
 import (
-	"encoding/json"
+	"log/slog"
 	"sync"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/judge/internal/model"
 )
 
-// Event names, used as the SSE `event:` field.
+// Event names, carried in Event.type.
 const (
 	NameStatus      = "status"
 	NameCompilation = "compilation"
@@ -41,11 +47,10 @@ const (
 	terminalSendTimeout = 2 * time.Second
 )
 
-// Frame is one serialized event.
+// Frame is one published event. The protobuf message carries its type, commit
+// id and sequence number.
 type Frame struct {
-	Seq  int64
-	Name string
-	Data []byte
+	Event *judgev1.Event
 }
 
 // Hub is a set of per-commit replayable event logs.
@@ -80,10 +85,10 @@ type topic struct {
 // oversized frame cannot push out the terminal event that follows it.
 func (t *topic) appendFrame(frame Frame) {
 	t.frames = append(t.frames, frame)
-	t.bytes += len(frame.Data)
+	t.bytes += proto.Size(frame.Event)
 
 	for len(t.frames) > 1 && (len(t.frames) > maxFrames || t.bytes > maxTopicBytes) {
-		t.bytes -= len(t.frames[0].Data)
+		t.bytes -= proto.Size(t.frames[0].Event)
 		// Clear the slot so the evicted payload can be collected: the slice keeps
 		// referencing the backing array.
 		t.frames[0] = Frame{}
@@ -108,11 +113,12 @@ func (h *Hub) topic(id int64) *topic {
 	return t
 }
 
-// seqSetter lets payload structs receive their assigned sequence number.
-type seqSetter interface{ setSeq(int64) }
+// publish emits a new event to the topic, assigning it a sequence number and
+// notifying subscribers.
+func (h *Hub) publish(event *judgev1.Event) {
+	id := event.GetCommitId()
+	name := event.GetType()
 
-// publish emits a new event to the topic, assigning it a sequence number and notifying subscribers.
-func (h *Hub) publish(id int64, name string, payload any) {
 	t := h.topic(id)
 
 	t.mu.Lock()
@@ -124,20 +130,9 @@ func (h *Hub) publish(id int64, name string, payload any) {
 
 	// Increment the sequence number for the new event.
 	t.next++
+	event.Seq = t.next
 
-	// If the payload implements seqSetter, set its sequence number.
-	if s, ok := payload.(seqSetter); ok {
-		s.setSeq(t.next)
-	}
-
-	// Marshal the payload to JSON for the event data.
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-
-	// Create a new Frame with the assigned sequence number, event name, and JSON data.
-	frame := Frame{Seq: t.next, Name: name, Data: data}
+	frame := Frame{Event: event}
 
 	// Append the new frame to the replay buffer, evicting the oldest frames if it
 	// no longer fits within the frame-count or byte budget.
@@ -187,9 +182,8 @@ func (h *Hub) publish(id int64, name string, payload any) {
 	// close all subscriber channels, and schedule eviction after the retention period.
 	if name == NameFinished {
 		t.done = true
-		// Close every subscriber so SSE handlers return on their own; a
-		// late subscriber gets the backlog from the closed-channel path in
-		// Subscribe.
+		// Close every subscriber so gRPC streams return on their own; a late
+		// subscriber gets the backlog from the closed-channel path in Subscribe.
 		for ch := range t.subs {
 			close(ch)
 		}
@@ -244,7 +238,7 @@ func (h *Hub) Subscribe(id, from int64) *Subscription {
 
 	// Collect frames with sequence numbers greater than `from` to form the backlog.
 	for _, f := range t.frames {
-		if f.Seq > from {
+		if f.Event.GetSeq() > from {
 			backlog = append(backlog, f)
 		}
 	}
@@ -276,147 +270,62 @@ func (h *Hub) Subscribe(id, from int64) *Subscription {
 	return sub
 }
 
-// --- typed payloads ---------------------------------------------------------
+// --- typed publishers -------------------------------------------------------
 
-type basePayload struct {
-	Type     string `json:"type"`
-	CommitID int64  `json:"commit_id"`
-	Seq      int64  `json:"seq"`
+// newEvent starts an event of the given name for a commit.
+func newEvent(id int64, name string) *judgev1.Event {
+	return &judgev1.Event{Type: name, CommitId: id}
 }
 
-// setSeq sets the sequence number for the payload. It is called by the Hub when publishing an event.
-func (b *basePayload) setSeq(s int64) { b.Seq = s }
+// structPayload converts an arbitrary detail map into the protobuf Struct the
+// wire contract uses. Details are supplemental: a value the conversion cannot
+// represent is dropped with a warning instead of failing the run.
+func structPayload(details map[string]any) *structpb.Struct {
+	if len(details) == 0 {
+		return nil
+	}
 
-// StatusPayload is a `status` event (status: compiling|running).
-type StatusPayload struct {
-	basePayload
-	Status string    `json:"status"`
-	At     time.Time `json:"at"`
-}
+	value, err := structpb.NewStruct(details)
+	if err != nil {
+		slog.Warn("dropping event details that protobuf cannot represent",
+			"error", err,
+		)
+		return nil
+	}
 
-// CompilationPayload is a `compilation` event.
-type CompilationPayload struct {
-	basePayload
-	Compiled bool      `json:"compiled"`
-	Message  string    `json:"message"`
-	Error    string    `json:"error"`
-	At       time.Time `json:"at"`
-}
-
-// CaseResultPayload is a `case_result` event.
-type CaseResultPayload struct {
-	basePayload
-	TestCaseID     int64   `json:"test_case_id"`
-	CPUTime        float64 `json:"cpu_time"`
-	WallTime       float64 `json:"wall_time"`
-	MemUsage       int64   `json:"mem_usage"`
-	Status         string  `json:"status"`
-	Reason         string  `json:"reason,omitempty"`
-	StatusMessage  string  `json:"status_message"`
-	UserOutput     string  `json:"user_output"`
-	UserOutputType string  `json:"user_output_type"`
-	ErrorMessage   string  `json:"error_message"`
-}
-
-// PhaseTimingPayload is one measured phase in a `timings` event.
-type PhaseTimingPayload struct {
-	Phase        string         `json:"phase"`
-	DurationMS   int64          `json:"duration_ms"`
-	CPUMS        *int64         `json:"cpu_ms,omitempty"`
-	MemPeakBytes *int64         `json:"mem_peak_bytes,omitempty"`
-	StartedAt    *time.Time     `json:"started_at,omitempty"`
-	FinishedAt   *time.Time     `json:"finished_at,omitempty"`
-	Source       string         `json:"source,omitempty"`
-	Detail       map[string]any `json:"detail,omitempty"`
-}
-
-// TimingsPayload is a `timings` event: where a run spent its time.
-type TimingsPayload struct {
-	basePayload
-	Phases []PhaseTimingPayload `json:"phases"`
-}
-
-// ArtifactPayload is an `artifact` event.
-//
-// Per-case events also carry the case and the state of its upload, so the client
-// can show a placeholder while the file is still being stored:
-//   - `state: "pending"` — the case generated files and they are being uploaded;
-//   - `state: "ready"` — they are stored and the listing grew;
-//   - `state: "failed"` — the upload was refused or failed, so there will be no
-//     link for that case.
-//
-// A failed event also carries the reason and, for the commit budget, the limit
-// that was reached, so the client can say why there is no download.
-//
-// The run-level event (files written outside a case's directory) has no case and
-// no state.
-type ArtifactPayload struct {
-	basePayload
-	Kind       string `json:"kind"`
-	URL        string `json:"url"`
-	TestCaseID int64  `json:"test_case_id,omitempty"`
-	State      string `json:"state,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	LimitBytes int64  `json:"limit_bytes,omitempty"`
-}
-
-// FinishedPayload is the terminal `finished` event.
-type FinishedPayload struct {
-	basePayload
-	Status             string    `json:"status"`
-	NumCorrectCases    int       `json:"num_correct_cases"`
-	Score              float64   `json:"score"`
-	CompilationMessage string    `json:"compilation_message"`
-	CompilationError   string    `json:"compilation_error"`
-	StartedAt          time.Time `json:"started_at"`
-	FinishedAt         time.Time `json:"finished_at"`
-}
-
-// ErrorPayload is an `error` event, which also terminates the stream.
-type ErrorPayload struct {
-	basePayload
-	Message string `json:"message"`
-}
-
-// AlertPayload is an `alert` event: an operational condition the administrators
-// have to see. It is not terminal — the run still ends with `finished` — and the
-// backend records it once per (commit, code) and emails the administrators.
-type AlertPayload struct {
-	basePayload
-	Severity string         `json:"severity"`
-	Code     string         `json:"code"`
-	Message  string         `json:"message"`
-	Details  map[string]any `json:"details,omitempty"`
+	return value
 }
 
 // Status publishes a `status` event (compiling|running) for a commit.
 func (h *Hub) Status(id int64, status string, at time.Time) {
-	h.publish(id, NameStatus, &StatusPayload{
-		basePayload: basePayload{Type: NameStatus, CommitID: id},
-		Status:      status,
-		At:          at,
-	})
+	event := newEvent(id, NameStatus)
+	event.Payload = &judgev1.Event_Status{Status: &judgev1.StatusEvent{
+		Status: status,
+		At:     timestamppb.New(at),
+	}}
+	h.publish(event)
 }
 
 // Compilation publishes a `compilation` event for a commit, indicating whether
 // compilation succeeded or failed, along with any messages or errors.
 func (h *Hub) Compilation(id int64, compiled bool, message, errMsg string, at time.Time) {
-	h.publish(id, NameCompilation, &CompilationPayload{
-		basePayload: basePayload{Type: NameCompilation, CommitID: id},
-		Compiled:    compiled,
-		Message:     message,
-		Error:       errMsg,
-		At:          at,
-	})
+	event := newEvent(id, NameCompilation)
+	event.Payload = &judgev1.Event_Compilation{Compilation: &judgev1.CompilationEvent{
+		Compiled: compiled,
+		Message:  message,
+		Error:    errMsg,
+		At:       timestamppb.New(at),
+	}}
+	h.publish(event)
 }
 
 // CaseResult publishes a `case_result` event for a specific test case of a commit,
 // including performance metrics and output details.
 func (h *Hub) CaseResult(id, testCaseID int64, cpuTime, wallTime float64, memUsage int64, status, reason, statusMsg, userOutput, outputType, errMsg string) {
-	h.publish(id, NameCaseResult, &CaseResultPayload{
-		basePayload:    basePayload{Type: NameCaseResult, CommitID: id},
-		TestCaseID:     testCaseID,
-		CPUTime:        cpuTime,
+	event := newEvent(id, NameCaseResult)
+	event.Payload = &judgev1.Event_CaseResult{CaseResult: &judgev1.CaseResultEvent{
+		TestCaseId:     testCaseID,
+		CpuTime:        cpuTime,
 		WallTime:       wallTime,
 		MemUsage:       memUsage,
 		Status:         status,
@@ -425,7 +334,8 @@ func (h *Hub) CaseResult(id, testCaseID int64, cpuTime, wallTime float64, memUsa
 		UserOutput:     userOutput,
 		UserOutputType: outputType,
 		ErrorMessage:   errMsg,
-	})
+	}}
+	h.publish(event)
 }
 
 // Timings publishes a `timings` event with the measured phases of a run. It is
@@ -436,58 +346,59 @@ func (h *Hub) Timings(id int64, phases []model.PhaseTiming) {
 		return
 	}
 
-	payload := make([]PhaseTimingPayload, 0, len(phases))
+	payload := make([]*judgev1.PhaseTiming, 0, len(phases))
 	for _, phase := range phases {
-		item := PhaseTimingPayload{
+		item := &judgev1.PhaseTiming{
 			Phase:      phase.Phase,
-			DurationMS: phase.Duration.Milliseconds(),
+			DurationMs: phase.Duration.Milliseconds(),
 			Source:     phase.Source,
-			Detail:     phase.Detail,
+			Detail:     structPayload(phase.Detail),
 		}
 		if phase.HasCPU {
 			cpu := phase.CPU.Milliseconds()
-			item.CPUMS = &cpu
+			item.CpuMs = &cpu
 		}
 		if phase.HasMemPeak {
 			mem := phase.MemPeak
 			item.MemPeakBytes = &mem
 		}
 		if !phase.StartedAt.IsZero() {
-			at := phase.StartedAt
-			item.StartedAt = &at
+			item.StartedAt = timestamppb.New(phase.StartedAt)
 		}
 		if !phase.FinishedAt.IsZero() {
-			at := phase.FinishedAt
-			item.FinishedAt = &at
+			item.FinishedAt = timestamppb.New(phase.FinishedAt)
 		}
 		payload = append(payload, item)
 	}
 
-	h.publish(id, NameTimings, &TimingsPayload{
-		basePayload: basePayload{Type: NameTimings, CommitID: id},
-		Phases:      payload,
-	})
+	event := newEvent(id, NameTimings)
+	event.Payload = &judgev1.Event_Timings{Timings: &judgev1.TimingsEvent{
+		Phases: payload,
+	}}
+	h.publish(event)
 }
 
 // Artifact publishes an `artifact` event for a commit, indicating the kind of artifact and its URL.
 func (h *Hub) Artifact(id int64, kind, url string) {
-	h.publish(id, NameArtifact, &ArtifactPayload{
-		basePayload: basePayload{Type: NameArtifact, CommitID: id},
-		Kind:        kind,
-		URL:         url,
-	})
+	event := newEvent(id, NameArtifact)
+	event.Payload = &judgev1.Event_Artifact{Artifact: &judgev1.ArtifactEvent{
+		Kind: kind,
+		Url:  url,
+	}}
+	h.publish(event)
 }
 
 // ArtifactCase publishes an `artifact` event for one test case and the state of
 // its upload, so the client can replace a placeholder with the download link.
 func (h *Hub) ArtifactCase(id, testCaseID int64, state, kind, url string) {
-	h.publish(id, NameArtifact, &ArtifactPayload{
-		basePayload: basePayload{Type: NameArtifact, CommitID: id},
-		Kind:        kind,
-		URL:         url,
-		TestCaseID:  testCaseID,
-		State:       state,
-	})
+	event := newEvent(id, NameArtifact)
+	event.Payload = &judgev1.Event_Artifact{Artifact: &judgev1.ArtifactEvent{
+		Kind:       kind,
+		Url:        url,
+		TestCaseId: testCaseID,
+		State:      state,
+	}}
+	h.publish(event)
 }
 
 // ArtifactCaseFailed publishes a failed per-case `artifact` event with the
@@ -496,15 +407,16 @@ func (h *Hub) ArtifactCase(id, testCaseID int64, state, kind, url string) {
 func (h *Hub) ArtifactCaseFailed(
 	id, testCaseID int64, reason string, limitBytes int64, kind, url string,
 ) {
-	h.publish(id, NameArtifact, &ArtifactPayload{
-		basePayload: basePayload{Type: NameArtifact, CommitID: id},
-		Kind:        kind,
-		URL:         url,
-		TestCaseID:  testCaseID,
-		State:       ArtifactFailed,
-		Reason:      reason,
-		LimitBytes:  limitBytes,
-	})
+	event := newEvent(id, NameArtifact)
+	event.Payload = &judgev1.Event_Artifact{Artifact: &judgev1.ArtifactEvent{
+		Kind:       kind,
+		Url:        url,
+		TestCaseId: testCaseID,
+		State:      ArtifactFailed,
+		Reason:     reason,
+		LimitBytes: limitBytes,
+	}}
+	h.publish(event)
 }
 
 // Artifact states, as sent on a per-case `artifact` event.
@@ -539,36 +451,41 @@ const (
 // Finished publishes the terminal `finished` event for a commit, including the final status, score,
 // and compilation messages.
 func (h *Hub) Finished(id int64, status string, numCorrect int, score float64, message, errMsg string, startedAt, finishedAt time.Time) {
-	h.publish(id, NameFinished, &FinishedPayload{
-		basePayload:        basePayload{Type: NameFinished, CommitID: id},
+	event := newEvent(id, NameFinished)
+	event.Payload = &judgev1.Event_Finished{Finished: &judgev1.FinishedEvent{
 		Status:             status,
-		NumCorrectCases:    numCorrect,
+		NumCorrectCases:    int64(numCorrect),
 		Score:              score,
 		CompilationMessage: message,
 		CompilationError:   errMsg,
-		StartedAt:          startedAt,
-		FinishedAt:         finishedAt,
-	})
+		StartedAt:          timestamppb.New(startedAt),
+		FinishedAt:         timestamppb.New(finishedAt),
+	}}
+	h.publish(event)
 }
 
-// Error publishes an `error` event for a commit, indicating a fatal error that terminates the stream.
+// Error publishes an `error` event for a commit, indicating a diagnostic error
+// that precedes the terminal `finished` event.
 func (h *Hub) Error(id int64, message string) {
-	h.publish(id, NameError, &ErrorPayload{
-		basePayload: basePayload{Type: NameError, CommitID: id},
-		Message:     message,
-	})
+	event := newEvent(id, NameError)
+	event.Payload = &judgev1.Event_Error{Error: &judgev1.ErrorEvent{
+		Message: message,
+	}}
+	h.publish(event)
 }
 
 // Alert publishes an `alert` event for a commit: a condition the administrators
 // must see (severity, a stable code, and structured details). It is published
 // before the terminal event, because the hub stops accepting frames once the
-// commit finishes.
+// commit finishes. Details have the same JSON-representable, float64-number
+// constraint as model.RunTimings.RecordDetail.
 func (h *Hub) Alert(id int64, severity, code, message string, details map[string]any) {
-	h.publish(id, NameAlert, &AlertPayload{
-		basePayload: basePayload{Type: NameAlert, CommitID: id},
-		Severity:    severity,
-		Code:        code,
-		Message:     message,
-		Details:     details,
-	})
+	event := newEvent(id, NameAlert)
+	event.Payload = &judgev1.Event_Alert{Alert: &judgev1.AlertEvent{
+		Severity: severity,
+		Code:     code,
+		Message:  message,
+		Details:  structPayload(details),
+	}}
+	h.publish(event)
 }

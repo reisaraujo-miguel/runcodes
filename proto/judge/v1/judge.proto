@@ -1,0 +1,166 @@
+// Package runcodes.judge.v1 is the internal contract between the backend and
+// the judge. It is not a public API: the backend proxies everything users need
+// and the judge port is never exposed.
+//
+// The streamed event messages mirror the event schemas documented in
+// docs-site/docs/api/judge.md. Field numbers are part of the wire contract;
+// add new fields instead of renumbering or reusing them.
+syntax = "proto3";
+
+package runcodes.judge.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/runcodes-icmc/runcodes/proto/judge/v1;judgev1";
+
+// JudgeService is the only service-to-service surface of the judge.
+service JudgeService {
+  // Ready reports whether the judge can run a submission, which means
+  // PostgreSQL and Podman are both reachable. The backend calls it before it
+  // registers a submission; a failure is returned as an Unavailable status.
+  rpc Ready(ReadyRequest) returns (ReadyResponse);
+
+  // Wake nudges the worker pool to claim queued commits. It is idempotent: the
+  // durable PostgreSQL queue does the real work, so a lost wake-up only delays
+  // a run until the next poll.
+  rpc Wake(WakeRequest) returns (WakeResponse);
+
+  // Events streams the replayable event log of one commit. The stream ends
+  // with a `finished` event, or cleanly when the commit has no further events
+  // to report. A reconnecting backend resumes after `from_seq`: the judge
+  // replays the frames it still retains before continuing live.
+  rpc Events(EventsRequest) returns (stream Event);
+}
+
+message ReadyRequest {}
+
+message ReadyResponse {
+  // Status is "ok" when every dependency answered. Failures are reported
+  // through the RPC status instead of this field.
+  string status = 1;
+}
+
+message WakeRequest {
+  // CommitID must be a positive integer.
+  int64 commit_id = 1;
+}
+
+message WakeResponse {
+  int64 commit_id = 1;
+  bool accepted = 2;
+}
+
+message EventsRequest {
+  // CommitID must be a positive integer.
+  int64 commit_id = 1;
+  // FromSeq resumes after the given per-commit sequence number. Zero replays
+  // the whole retained log.
+  int64 from_seq = 2;
+}
+
+// Event is one judge event. Type carries the event name ("status",
+// "case_result", "finished", ...) and determines which payload is set.
+message Event {
+  string type = 1;
+  int64 commit_id = 2;
+  // Seq is the per-commit, monotonically increasing event sequence number. It
+  // is what a reconnecting client passes as `from_seq`.
+  int64 seq = 3;
+
+  oneof payload {
+    StatusEvent status = 4;
+    CompilationEvent compilation = 5;
+    CaseResultEvent case_result = 6;
+    TimingsEvent timings = 7;
+    ArtifactEvent artifact = 8;
+    FinishedEvent finished = 9;
+    ErrorEvent error = 10;
+    AlertEvent alert = 11;
+  }
+}
+
+// StatusEvent reports a commit status transition (compiling|running).
+message StatusEvent {
+  string status = 1;
+  google.protobuf.Timestamp at = 2;
+}
+
+// CompilationEvent reports whether the submission compiled.
+message CompilationEvent {
+  bool compiled = 1;
+  string message = 2;
+  string error = 3;
+  google.protobuf.Timestamp at = 4;
+}
+
+// CaseResultEvent is the verdict for one test case, including the student's
+// own output when the case is not hidden.
+message CaseResultEvent {
+  int64 test_case_id = 1;
+  double cpu_time = 2;
+  double wall_time = 3;
+  int64 mem_usage = 4;
+  string status = 5;
+  string reason = 6;
+  string status_message = 7;
+  string user_output = 8;
+  string user_output_type = 9;
+  string error_message = 10;
+}
+
+// PhaseTiming is one measured phase of a run.
+message PhaseTiming {
+  string phase = 1;
+  int64 duration_ms = 2;
+  optional int64 cpu_ms = 3;
+  optional int64 mem_peak_bytes = 4;
+  google.protobuf.Timestamp started_at = 5;
+  google.protobuf.Timestamp finished_at = 6;
+  string source = 7;
+  google.protobuf.Struct detail = 8;
+}
+
+// TimingsEvent reports where a run spent its time. It arrives before
+// `finished`, so the timings are durable even when grading later fails.
+message TimingsEvent {
+  repeated PhaseTiming phases = 1;
+}
+
+// ArtifactEvent reports the state of a generated-file upload. The run-level
+// event (files written outside a case's directory) has no test case and no
+// state; per-case events carry both.
+message ArtifactEvent {
+  string kind = 1;
+  string url = 2;
+  int64 test_case_id = 3;
+  string state = 4;
+  string reason = 5;
+  int64 limit_bytes = 6;
+}
+
+// FinishedEvent is the terminal, authoritative result of a run.
+message FinishedEvent {
+  string status = 1;
+  int64 num_correct_cases = 2;
+  double score = 3;
+  string compilation_message = 4;
+  string compilation_error = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp finished_at = 7;
+}
+
+// ErrorEvent is a diagnostic for a failed run. It is not terminal: the judge
+// always follows it with `finished`, which carries the real status.
+message ErrorEvent {
+  string message = 1;
+}
+
+// AlertEvent is an operational condition administrators have to see. It is not
+// terminal: the run still ends with `finished`.
+message AlertEvent {
+  string severity = 1;
+  string code = 2;
+  string message = 3;
+  google.protobuf.Struct details = 4;
+}

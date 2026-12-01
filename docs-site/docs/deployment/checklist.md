@@ -67,6 +67,9 @@ the trust boundary between them.
 - [ ] Set the SMTP relay, port, sender and credentials.
 - [ ] Set the admin email and whether the bootstrap should run.
 - [ ] Set the database and object-store connection values for each service.
+- [ ] Confirm the backend's `RUNCODES_JUDGE_ADDR` points at the judge's gRPC
+      target (`host:port`, no scheme); the legacy `RUNCODES_JUDGE_URL` is accepted
+      as a fallback.
 - [ ] Set `RUNCODES_JUDGE_STALE_TIMEOUT` **above** the judge's
       `JUDGE_MAX_RUN_DURATION` plus margin.
 - [ ] Set `RUNCODES_JUDGE_MAX_QUEUE_DEPTH` for the expected class size.
@@ -103,7 +106,8 @@ the trust boundary between them.
 - [ ] Set the contact email and login disclaimer in **Configurações**.
 - [ ] Promote the first professor account.
 - [ ] Confirm `GET /readyz` on the backend returns `database: ok`.
-- [ ] Confirm the judge `/readyz` returns `ok`, not `podman unavailable`.
+- [ ] Confirm the judge `/readyz` HTTP infrastructure probe returns `ok`, not
+      `podman unavailable`.
 - [ ] Run a real submission from a test class and confirm **Concluído**.
 - [ ] Download the submission source and, if produced, the generated files.
 - [ ] For a submission that writes a file larger than 8 MiB, confirm its download

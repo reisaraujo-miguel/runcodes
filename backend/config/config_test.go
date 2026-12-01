@@ -19,7 +19,7 @@ func clearEnv(t *testing.T) {
 		"RUNCODES_S3_ENDPOINT", "RUNCODES_S3_REGION",
 		"RUNCODES_S3_CREDENTIALS_KEY", "RUNCODES_S3_CREDENTIALS_SECRET",
 		"RUNCODES_S3_BUCKET_PREFIX",
-		"RUNCODES_JUDGE_URL", "RUNCODES_JUDGE_TOKEN",
+		"RUNCODES_JUDGE_ADDR", "RUNCODES_JUDGE_URL", "RUNCODES_JUDGE_TOKEN",
 		"RUNCODES_JUDGE_STALE_TIMEOUT",
 		"RUNCODES_PUBLIC_URL", "RUNCODES_SMTP_HOST", "RUNCODES_SMTP_PORT",
 		"RUNCODES_SMTP_USERNAME", "RUNCODES_SMTP_PASSWORD",
@@ -86,8 +86,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.S3.CommitsBucket() != defaultS3Prefix+"-commits" {
 		t.Errorf("CommitsBucket = %q", cfg.S3.CommitsBucket())
 	}
-	if cfg.Judge.URL != defaultJudgeURL {
-		t.Errorf("Judge.URL = %q, want %q", cfg.Judge.URL, defaultJudgeURL)
+	if cfg.Judge.Addr != defaultJudgeAddr {
+		t.Errorf("Judge.Addr = %q, want %q", cfg.Judge.Addr, defaultJudgeAddr)
 	}
 	if cfg.Judge.StaleTimeout != defaultStaleTimeout {
 		t.Errorf("Judge.StaleTimeout = %s, want %s", cfg.Judge.StaleTimeout, defaultStaleTimeout)
@@ -133,7 +133,7 @@ func TestLoadReadsEveryValue(t *testing.T) {
 		"RUNCODES_S3_CREDENTIALS_KEY":    "key",
 		"RUNCODES_S3_CREDENTIALS_SECRET": "secret",
 		"RUNCODES_S3_BUCKET_PREFIX":      "platform",
-		"RUNCODES_JUDGE_URL":             "http://judge:9000",
+		"RUNCODES_JUDGE_ADDR":            "judge.internal:9000",
 		"RUNCODES_JUDGE_TOKEN":           "token",
 		"RUNCODES_JUDGE_STALE_TIMEOUT":   "3m",
 		"RUNCODES_PUBLIC_URL":            "https://runcodes.example",
@@ -170,7 +170,8 @@ func TestLoadReadsEveryValue(t *testing.T) {
 	if got := cfg.S3.OutputFilesBucket(); got != "platform-outputfiles" {
 		t.Errorf("OutputFilesBucket = %q", got)
 	}
-	if cfg.Judge.Token != "token" || cfg.Judge.StaleTimeout != 3*time.Minute {
+	if cfg.Judge.Addr != "judge.internal:9000" ||
+		cfg.Judge.Token != "token" || cfg.Judge.StaleTimeout != 3*time.Minute {
 		t.Errorf("Judge = %+v", cfg.Judge)
 	}
 	if cfg.PublicURL != "https://runcodes.example" {
@@ -192,7 +193,10 @@ func TestLoadReadsEveryValue(t *testing.T) {
 func TestLoadNormalizes(t *testing.T) {
 	clearEnv(t)
 	setRequired(t, map[string]string{
-		"RUNCODES_JUDGE_URL":        "http://judge:9000/",
+		// A scheme and a trailing slash are both stripped: a gRPC target is
+		// host:port, but an operator migrating from the HTTP URL should not have
+		// to change the value as well as its name.
+		"RUNCODES_JUDGE_ADDR":       "http://judge:9000/",
 		"RUNCODES_S3_BUCKET_PREFIX": "-runcodes-",
 		"RUNCODES_PUBLIC_URL":       "https://runcodes.example/",
 	})
@@ -202,8 +206,8 @@ func TestLoadNormalizes(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	if cfg.Judge.URL != "http://judge:9000" {
-		t.Errorf("Judge.URL = %q, want the trailing slash trimmed", cfg.Judge.URL)
+	if cfg.Judge.Addr != "judge:9000" {
+		t.Errorf("Judge.Addr = %q, want the scheme and trailing slash trimmed", cfg.Judge.Addr)
 	}
 	if cfg.PublicURL != "https://runcodes.example" {
 		t.Errorf("PublicURL = %q, want the trailing slash trimmed", cfg.PublicURL)
@@ -303,14 +307,9 @@ func TestLoadRejectsMalformedValues(t *testing.T) {
 			names: "RUNCODES_JUDGE_MAX_QUEUE_DEPTH",
 		},
 		{
-			name:  "judge url has no scheme",
-			env:   map[string]string{"RUNCODES_JUDGE_URL": "judge:9000"},
-			names: "RUNCODES_JUDGE_URL",
-		},
-		{
-			name:  "judge url uses another scheme",
-			env:   map[string]string{"RUNCODES_JUDGE_URL": "ftp://judge:9000"},
-			names: "RUNCODES_JUDGE_URL",
+			name:  "judge address is blank",
+			env:   map[string]string{"RUNCODES_JUDGE_ADDR": "   "},
+			names: "RUNCODES_JUDGE_ADDR",
 		},
 		{
 			name:  "public url is not absolute",
@@ -352,6 +351,22 @@ func TestLoadRejectsMalformedValues(t *testing.T) {
 				t.Fatalf("error does not name %s: %v", tt.names, err)
 			}
 		})
+	}
+}
+
+// TestJudgeAddrAcceptsLegacyURL pins the migration path: a deployment that only
+// sets the old RUNCODES_JUDGE_URL keeps working, with the scheme stripped.
+func TestJudgeAddrAcceptsLegacyURL(t *testing.T) {
+	clearEnv(t)
+	setRequired(t, map[string]string{"RUNCODES_JUDGE_URL": "https://judge.internal:9443/"})
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Judge.Addr != "judge.internal:9443" {
+		t.Fatalf("Judge.Addr = %q, want judge.internal:9443", cfg.Judge.Addr)
 	}
 }
 

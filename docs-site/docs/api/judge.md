@@ -1,197 +1,298 @@
 ---
 title: Judge API
-description: Internal HTTP contract between the backend and the judge — wake, event stream, generated files.
+description: Internal gRPC contract between the backend and the judge — readiness, wake, typed event stream and HTTP probes.
 ---
 
 # Judge API
 
-The judge exposes a small internal HTTP API consumed by the backend. It is not
-part of the public product API: the backend proxies what users need and the
-judge port is never public.
+The judge exposes one internal service, `runcodes.judge.v1.JudgeService`, over
+gRPC. It is not part of the public product API: the backend proxies what users
+need and the judge port is never public. The backend still serves the browser
+SSE stream; only the backend ↔ judge hop is gRPC.
 
-Base URL: `http://judge:9000` in Compose, `http://<compute private ip>:9000` in
-the four-machine deployment. The default is configurable with `RUNCODES_JUDGE_URL`.
+The contract lives in [`proto/judge/v1/judge.proto`](https://github.com/reisaraujo-miguel/runcodes/blob/main/proto/judge/v1/judge.proto)
+(proto package `runcodes.judge.v1`). It is a shared Go module,
+`github.com/runcodes-icmc/runcodes/proto`, that both services import through a
+local `replace` directive. The generated Go bindings are checked in; after
+editing the `.proto`, regenerate them with `make proto` (or `cd proto && make
+generate`) and commit the result.
+
+## Transport and target
+
+gRPC runs plaintext over HTTP/2 on the judge's existing port. In Compose that is
+`judge:9000`; the four-machine deployment uses `<compute private ip>:9000`. The
+backend configures the target with `RUNCODES_JUDGE_ADDR`, which is a gRPC target
+(`host:port`, or any target the resolver understands, such as
+`dns:///judge:9000`). The legacy `RUNCODES_JUDGE_URL` is accepted as a fallback
+and its `http(s)` scheme and trailing slash are stripped. The port never
+changes, and there is no TLS: the shared token authenticates callers on a
+loopback or private network, exactly as it did when the API was HTTP.
+
+The same port also serves the HTTP liveness and readiness probes through a
+protocol multiplexer (cmux): HTTP/2 requests with `content-type: application/grpc`
+go to the gRPC server and HTTP/1.1 requests go to the probe handler.
+
+| RPC | Request | Response | Purpose |
+| --- | --- | --- | --- |
+| `runcodes.judge.v1.JudgeService/Ready` | `ReadyRequest{}` | `ReadyResponse{status}` | PostgreSQL and Podman are reachable |
+| `runcodes.judge.v1.JudgeService/Wake` | `WakeRequest{commit_id}` | `WakeResponse{commit_id, accepted}` | nudge the durable queue |
+| `runcodes.judge.v1.JudgeService/Events` | `EventsRequest{commit_id, from_seq}` | stream of `Event` | replayable per-commit event log |
+| `grpc.health.v1.Health/Check` | `HealthCheckRequest` | `HealthCheckResponse` | standard gRPC health, public |
+
+Both peers raise gRPC's 4 MiB default message size to 16 MiB, because a
+`case_result` carries the student's own output and can be large.
 
 ## Authentication
 
-Every `/v1` route requires:
+Every `JudgeService` RPC requires gRPC metadata:
 
-```http
-Authorization: Bearer <JUDGE_AUTH_TOKEN>
+```text
+authorization: Bearer <JUDGE_AUTH_TOKEN>
 ```
 
 The token is shared with the backend (`RUNCODES_JUDGE_TOKEN`). The judge compares
-it in constant time.
+it in constant time. The standard `grpc.health.v1.Health` service and the HTTP
+probes are deliberately public: they report process-level status and reveal
+nothing about submissions.
 
-If no token is configured, the judge **fails closed**: every `/v1` request gets
-`503` with an explanatory body. A local-only instance can opt out with
-`JUDGE_ALLOW_INSECURE=true`, which logs a warning at startup.
+If no token is configured, the judge **fails closed**: every `JudgeService` RPC
+returns `Unavailable` with a message naming the missing configuration. A
+local-only instance can opt out with `JUDGE_ALLOW_INSECURE=true`, which logs a
+warning at startup. A missing or wrong token returns `Unauthenticated`.
 
-| Status | Meaning                                   |
-| ------ | ----------------------------------------- |
-| `200`  | success                                   |
-| `202`  | wake accepted                             |
-| `401`  | missing or invalid bearer token           |
-| `503`  | no token configured (or readiness failed) |
+| gRPC status | Meaning |
+| --- | --- |
+| `OK` | success |
+| `InvalidArgument` | `commit_id` is not a positive integer (`Wake`, `Events`) |
+| `Unauthenticated` | missing or invalid bearer token |
+| `Unavailable` | no token configured (fail closed), a readiness dependency failed (`Ready`), or the judge cannot be reached |
 
-`/healthz` and `/readyz` are public so orchestrators, the blackbox exporter and
-the backend can probe them. The judge image is `scratch` and does not implement a
-Docker `HEALTHCHECK`; Compose reports the container as running, not as healthy.
+`Ready` names the failed dependency in the status message: `database unavailable`
+or `podman unavailable`.
 
-## `GET /healthz`
+## `Ready`
 
-Process liveness. Returns `200` with `text/plain` body `ok`. It checks nothing else.
+Checks the two dependencies a submission needs — **PostgreSQL** and **Podman** —
+with a 3-second deadline. Success returns `status: "ok"`; a failure is the
+`Unavailable` status described above, not a field in the response.
 
-## `GET /readyz`
+The backend calls `Ready` before registering a submission, so a judge that
+cannot run anything never receives a queued commit. Both legs are deliberately
+cheap: PostgreSQL is a `Ping`, and Podman is the API handshake, not `podman
+info`. Readiness runs every few seconds and also gates every submission, so it
+must not exec conmon or the OCI runtime. `system.Version` reads like a ping in
+the client bindings, but the podman server implements that endpoint as the full
+info path; it cost ~700ms per probe in production and was the slowest route on
+both services.
 
-Checks **PostgreSQL** and **Podman** with a 3-second budget.
+## `Wake`
 
-Success:
+Idempotent wake-up. `WakeRequest` carries the commit id; the response echoes it
+with `accepted: true`.
 
-```json
-{ "status": "ok" }
-```
+```proto
+message WakeRequest {
+  int64 commit_id = 1;
+}
 
-Failure returns `503` with one of:
-
-```json
-{ "status": "database unavailable" }
-{ "status": "podman unavailable" }
-```
-
-Both legs are deliberately cheap: PostgreSQL is a `Ping`, and Podman is the API
-handshake (`GET /_ping` over the socket), not `podman info`. Readiness runs every
-few seconds and also gates every submission, so it must not exec conmon or the
-OCI runtime. `system.Version` reads like a ping in the client bindings, but the
-podman server implements that endpoint as the full info path; it cost ~700ms per
-probe in production and was the slowest route on both services.
-
-The backend calls this before registering a submission. The judge's readiness is
-authoritative: the Ansible deployment does not declare success until it returns
-`200`.
-
-## `POST /v1/runs/{id}`
-
-Idempotent wake-up. Nudges the poll loop; the durable PostgreSQL queue does the
-real work. The commit id must be a positive integer.
-
-```json
-{ "commit_id": 42, "status": "accepted" }
-```
-
-Returns `202 Accepted`. The endpoint does not verify that the commit exists.
-
-## `GET /v1/runs/{id}/events`
-
-A replayable SSE stream for one commit, consumed by the backend and relayed to
-the browser.
-
-| Query  | Meaning                                                       |
-| ------ | ------------------------------------------------------------- |
-| `from` | resume after the given per-commit sequence number (default 0) |
-
-Response headers are the same as the backend's SSE endpoint
-(`text/event-stream`, `no-cache`, keep-alive, `X-Accel-Buffering: no`). Frames
-are formatted as:
-
-```text
-id: 3
-event: case_result
-data: {"type":"case_result", ...}
-
-```
-
-A `: ping` comment is sent every 15 seconds. The stream ends when the
-subscription channel closes (the run finished and its backlog was delivered).
-
-The judge keeps a bounded in-memory event log per commit for
-`JUDGE_EVENT_RETENTION` (default 10m) after it finishes. After that, the backend
-must use its persisted state.
-
-### Event schemas
-
-`status`:
-
-```json
-{
-  "type": "status",
-  "commit_id": 42,
-  "seq": 1,
-  "status": "compiling",
-  "at": "2026-03-10T14:22:01Z"
+message WakeResponse {
+  int64 commit_id = 1;
+  bool accepted = 2;
 }
 ```
 
-`status` is `compiling` or `running`.
+The call only nudges the poll loop; the durable PostgreSQL queue does the real
+work, so a lost wake-up merely delays the run until the next poll. The commit id
+must be positive (`InvalidArgument` otherwise), and the RPC does not verify that
+the commit exists.
 
-`compilation`:
+## `Events`
 
-```json
-{
-  "type": "compilation",
-  "commit_id": 42,
-  "seq": 2,
-  "compiled": true,
-  "message": "",
-  "error": "",
-  "at": "2026-03-10T14:22:04Z"
+A server stream of typed `Event` messages for one commit, consumed by the
+backend and rendered into the browser's SSE frames.
+
+```proto
+message EventsRequest {
+  int64 commit_id = 1;
+  int64 from_seq = 2;
 }
 ```
 
-`case_result`:
+The judge replays the events it still retains after `from_seq`, then streams
+live events as they are published. `from_seq` is the resume cursor: `0` replays
+the whole retained log. The stream ends after the terminal `finished` event (or
+cleanly when the commit has no further events to report).
 
-```json
-{
-  "type": "case_result",
-  "commit_id": 42,
-  "seq": 3,
-  "test_case_id": 91,
-  "cpu_time": 0.12,
-  "wall_time": 0.14,
-  "mem_usage": 12582912,
-  "status": "correct",
-  "status_message": "",
-  "user_output": "42\n",
-  "user_output_type": "text",
-  "error_message": ""
+### Resumption and retention
+
+`Event.seq` is a per-commit, monotonically increasing sequence number. The
+backend persists each event and reconnects with the last sequence it stored, so
+a dropped connection neither loses nor duplicates an event; it also drops a
+replayed frame whose `seq` it has already persisted.
+
+The judge keeps a bounded in-memory log per commit: at most 1024 frames and
+16 MiB of encoded events. Older frames are evicted first. A finished commit is
+reclaimed after `JUDGE_EVENT_RETENTION` (default 10m), and a commit whose run
+crashed before `finished` is reclaimed after the same period. A subscription
+that arrives after the log was evicted gets no replay; the backend then relies
+on its own persisted state.
+
+Only `finished` is terminal. `error` is a diagnostic, not an end marker: the
+judge always follows it with `finished`, which carries the real status. `alert`
+is likewise not terminal.
+
+## Event messages
+
+Every event is one `Event` envelope with a `oneof` payload. `type` carries the
+event name and determines which payload is set.
+
+| `type` | Payload | Purpose |
+| --- | --- | --- |
+| `status` | `StatusEvent` | commit status transition |
+| `compilation` | `CompilationEvent` | compilation finished |
+| `case_result` | `CaseResultEvent` | verdict for one test case |
+| `timings` | `TimingsEvent` | phase timings for the run |
+| `artifact` | `ArtifactEvent` | generated-file upload state |
+| `finished` | `FinishedEvent` | terminal, authoritative result |
+| `error` | `ErrorEvent` | diagnostic; not terminal |
+| `alert` | `AlertEvent` | operational condition; not terminal |
+
+```proto
+message Event {
+  string type = 1;
+  int64 commit_id = 2;
+  int64 seq = 3;
+
+  oneof payload {
+    StatusEvent status = 4;
+    CompilationEvent compilation = 5;
+    CaseResultEvent case_result = 6;
+    TimingsEvent timings = 7;
+    ArtifactEvent artifact = 8;
+    FinishedEvent finished = 9;
+    ErrorEvent error = 10;
+    AlertEvent alert = 11;
+  }
 }
 ```
 
-`case_result.status` is one of `correct`, `bad_formatted_output`,
-`killed_with_signal`. `cpu_time` is measured CPU time (container cgroup, with a
-direct-child rusage fallback); `wall_time` is the monitored command's wall clock.
-The exercise's `cpu_time_limit_seconds` remains a wall-clock timeout.
-`mem_usage` is the sampled peak memory in bytes, or `-1` when the host does not
-expose a readable memory controller. The monitor samples the container cgroup
-`memory.current` every 10 ms; it is a comparison signal, not pure RSS.
+A backend that does not know an event type relays the envelope and logs the
+type, so a newer judge can add types without breaking an older backend.
 
-`artifact` (optional):
+### `StatusEvent`
 
-```json
-{
-  "type": "artifact",
-  "commit_id": 42,
-  "seq": 4,
-  "kind": "output",
-  "url": "/api/v1/submissions/42/outputfiles",
-  "test_case_id": 18,
-  "state": "pending"
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status` | string | `compiling` or `running` |
+| `at` | `google.protobuf.Timestamp` | when the transition happened |
+
+### `CompilationEvent`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `compiled` | bool | whether the submission compiled |
+| `message` | string | compiler output summary |
+| `error` | string | compiler error, empty on success |
+| `at` | `google.protobuf.Timestamp` | when compilation ended |
+
+### `CaseResultEvent`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `test_case_id` | int64 | database id of the test case |
+| `cpu_time` | double | measured CPU time in seconds |
+| `wall_time` | double | monitored command's wall clock in seconds |
+| `mem_usage` | int64 | sampled peak memory in bytes, or `-1` when unavailable |
+| `status` | string | `correct`, `bad_formatted_output` or `killed_with_signal` |
+| `reason` | string | why an interrupted case produced no verdict (`timeout`, `cpu_limit`, `memory_limit`, `stack_limit`, `file_size_limit`, `signal`, `monitor_error`, `output_error`, `server_error`) |
+| `status_message` | string | human-readable explanation of the verdict |
+| `user_output` | string | the student's output, when the case is not hidden |
+| `user_output_type` | string | rendering hint for `user_output` |
+| `error_message` | string | runtime or harness diagnostic |
+
+`cpu_time` is measured CPU time (container cgroup, with a direct-child rusage
+fallback); `wall_time` is the monitored command's wall clock. The exercise's
+`cpu_time_limit_seconds` remains a wall-clock timeout. `mem_usage` is the
+sampled peak memory in bytes, or `-1` when the host does not expose a readable
+memory controller. The monitor samples the container cgroup `memory.current`
+every 10 ms; it is a comparison signal, not pure RSS.
+
+### `TimingsEvent` and `PhaseTiming`
+
+```proto
+message TimingsEvent {
+  repeated PhaseTiming phases = 1;
 }
 ```
+
+| `PhaseTiming` field | Type | Meaning |
+| --- | --- | --- |
+| `phase` | string | phase name |
+| `duration_ms` | int64 | wall time |
+| `cpu_ms` | optional int64 | measured CPU time, for the compile phase |
+| `mem_peak_bytes` | optional int64 | measured peak memory, for the compile phase |
+| `started_at` | `google.protobuf.Timestamp` | phase start |
+| `finished_at` | `google.protobuf.Timestamp` | phase end |
+| `source` | string | `judge`, `monitor` or `harness` |
+| `detail` | `google.protobuf.Struct` | optional phase metadata |
+
+`phase` is one of the `commit_phase_t` values (`queue`, `workspace_prepare`,
+`source_download`, `source_resolve`, `compilation_files`, `test_cases`,
+`test_case_files`, `container_config`, `image_ensure`, `container_create`,
+`container_start`, `startup`, `compile`, `run`, `grade`, `artifact`).
+`cpu_ms` and `mem_peak_bytes` are present for the compile phase, from the compile
+monitor; case-level memory arrives in `case_result` instead. The image phase
+carries `pulled` in `detail`, so product statistics can separate cold pulls from
+warm starts. `timings` is sent immediately before the terminal `finished`, so
+the timings stay durable even when grading later fails. A judge that crashes
+before publishing timings leaves the run without them, which the statistics
+report shows as missing coverage.
+
+### `ArtifactEvent`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `kind` | string | artifact kind; `output` today |
+| `url` | string | backend endpoint that lists the files |
+| `test_case_id` | int64 | test case that generated them; absent on the run-level event |
+| `state` | string | upload state; absent on the run-level event |
+| `reason` | string | stable failure reason |
+| `limit_bytes` | int64 | the limit involved, when the failure is about a size cap |
 
 The event announces generated files. Per-case events carry `test_case_id` and a
 `state`:
 
-| State     | Meaning                                              | Client                                                 |
-| --------- | ---------------------------------------------------- | ------------------------------------------------------ |
+| State | Meaning | Client |
+| --- | --- | --- |
 | `pending` | the case generated files and they are being uploaded | show a placeholder where the download link will appear |
-| `ready`   | the upload finished and the listing grew             | re-read the listing at `url`                           |
-| `failed`  | the upload was refused or failed                     | show the reason; there will be no link                 |
+| `ready` | the upload finished and the listing grew | re-read the listing at `url` |
+| `failed` | the upload was refused or failed | show the reason; there will be no link |
 
 A `failed` event also carries a stable `reason` and, when the reason is about a
 limit, `limit_bytes`. Current reasons are `commit_artifact_budget_exceeded`,
-`file_too_large`, `upload_failed`, `storage_unavailable` and
-`upload_interrupted`.
+`file_too_large`, `upload_failed`, `storage_unavailable`, `upload_interrupted`
+and `nothing_to_publish`.
+
+The judge does not serve the files. It uploads them to the
+`<prefix>-outputfiles` bucket as the run advances, and the backend lists and
+streams them for the author:
+
+| Event | Stored key |
+| --- | --- |
+| a case reports `case.done` | `<commit>/test_v2_<case number>/<relative path>` |
+| the run ends | `<commit>/outputfiles/<relative path>` |
+
+Files are moved out of the workspace, so only the current case's files are on
+disk at any moment. Each file is bounded by the case's own file-size limit, which
+the monitor already turns into a kernel limit (`RLIMIT_FSIZE`): the harness
+collects whatever the program wrote, with no fixed cutoff of its own. The bound
+is per case, never shared by the run, so one case writing a large file does not
+stop the following cases' files from being published. A case configured without
+a limit falls back to `JUDGE_MAX_ARTIFACT_BYTES`, which is also the bound for
+files written outside any case's directory. The runner's internal reports
+(`compilation.*`, per-case `.output`, `.error`, `.monitor_out`, `.monitor_err`)
+are excluded, and only regular files are read: a symlink planted in the
+workspace is never followed.
 
 Files are stored under `test_<number>/`, where `<number>` is the case's 1-based
 position in the exercise (not its database id). The terminal `finished` event is
@@ -200,151 +301,76 @@ before the stream closes; clients do not poll for late uploads. The run-level
 event (files written outside a case's directory) has no `test_case_id` and no
 `state`.
 
-`timings`:
+### `FinishedEvent`
 
-```json
-{
-  "type": "timings",
-  "commit_id": 42,
-  "seq": 5,
-  "phases": [
-    {
-      "phase": "workspace_prepare",
-      "duration_ms": 900,
-      "started_at": "2026-03-10T14:22:02Z",
-      "finished_at": "2026-03-10T14:22:02.900Z",
-      "source": "judge"
-    },
-    {
-      "phase": "image_ensure",
-      "duration_ms": 40,
-      "source": "judge",
-      "detail": { "pulled": false, "image": "…" }
-    },
-    {
-      "phase": "compile",
-      "duration_ms": 1200,
-      "cpu_ms": 1000,
-      "mem_peak_bytes": 12000000,
-      "source": "monitor"
-    },
-    {
-      "phase": "run",
-      "duration_ms": 800,
-      "source": "judge"
-    }
-  ]
-}
-```
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status` | string | `completed`, `uncompleted`, `compilation_error`, `server_error` or `timeout` |
+| `num_correct_cases` | int64 | number of exactly correct cases |
+| `score` | double | percentage in `[0, 100]` |
+| `compilation_message` | string | compiler summary |
+| `compilation_error` | string | compiler error |
+| `started_at` | `google.protobuf.Timestamp` | run start |
+| `finished_at` | `google.protobuf.Timestamp` | run end |
 
-`timings` is sent immediately before the terminal `finished` or failure event.
-`phase` is one of the `commit_phase_t` values (`queue`, `workspace_prepare`,
-`source_download`, `source_resolve`, `compilation_files`, `test_cases`,
-`test_case_files`, `container_config`, `image_ensure`, `container_create`,
-`container_start`, `startup`, `compile`, `run`, `grade`, `artifact`).
-`duration_ms` is wall time; `cpu_ms` and `mem_peak_bytes` are present for the
-compile phase, from the compile monitor. Case-level memory arrives in the
-`case_result` event instead. `source` is `judge`, `monitor` or
-`harness`. `detail` is optional metadata; the image phase carries `pulled` so
-the product statistics can separate cold pulls from warm starts. A judge that
-crashes before publishing timings leaves the run without them, which the
-statistics report shows as missing coverage.
+`finished` is the terminal, authoritative result and ends the stream.
 
-`finished`:
+### `ErrorEvent`
 
-```json
-{
-  "type": "finished",
-  "commit_id": 42,
-  "seq": 6,
-  "status": "completed",
-  "num_correct_cases": 5,
-  "score": 100.0,
-  "compilation_message": "",
-  "compilation_error": "",
-  "started_at": "2026-03-10T14:22:01Z",
-  "finished_at": "2026-03-10T14:22:09Z"
-}
-```
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `message` | string | diagnostic for a failed run |
 
-`finished.status` is one of `completed`, `uncompleted`, `compilation_error`,
-`server_error`, `timeout`. `score` is a percentage in `[0, 100]`.
+`error` is a diagnostic, not terminal: the judge always follows it with
+`finished`, which carries the real status (for example `timeout`).
 
-`error`:
+### `AlertEvent`
 
-```json
-{
-  "type": "error",
-  "commit_id": 42,
-  "seq": 7,
-  "message": "…"
-}
-```
-
-`alert`:
-
-```json
-{
-  "type": "alert",
-  "commit_id": 42,
-  "seq": 7,
-  "severity": "critical",
-  "code": "startup_timeout",
-  "message": "the Python container for commit 42 did not print \"run.start\" within 30s; the submission could not be graded",
-  "details": {
-    "language": "Python",
-    "image": "ghcr.io/runcodes-icmc/runcodes-runner-python:latest",
-    "filename": "main.py",
-    "milestone": "run.start",
-    "wait_seconds": 30,
-    "test_cases": 5
-  }
-}
-```
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `severity` | string | `warning` or `critical` |
+| `code` | string | stable identifier a dashboard can group by |
+| `message` | string | operator-facing explanation |
+| `details` | `google.protobuf.Struct` | structured context |
 
 An `alert` is an operational condition the administrators have to see; it is not
 terminal, and the run still ends with `finished`. The backend records it in
 `system_alerts` — once per `(commit_id, code)`, so a replayed event is harmless —
-shows it in the admin panel and emails every confirmed administrator. `severity`
-is `warning` or `critical`; `code` is the stable identifier a dashboard can group
-by. The judge sends one code today, `startup_timeout`, when the container does not
-print its first milestone (`compilation.start`, or `run.start` for an interpreted
-language) within `JUDGE_STARTUP_WAIT`; that run ends as `server_error`.
+shows it in the admin panel and emails every confirmed administrator. The judge
+sends one code today, `startup_timeout`, when the container does not print its
+first milestone (`compilation.start`, or `run.start` for an interpreted language)
+within `JUDGE_STARTUP_WAIT`; that run ends as `server_error`.
 
-The stream ends after an `error` event.
+## HTTP health probes
 
-## Generated files
+Two HTTP/1.1 endpoints share the gRPC port. They are public **infrastructure
+probes** used by orchestrators, the Prometheus blackbox exporter and the Ansible
+deployment; they are not part of the application contract.
 
-The judge does not serve the submission's output files. It uploads them to the
-`<prefix>-outputfiles` bucket as the run advances, and the backend lists and
-streams them for the author:
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/healthz` | `200` with `text/plain` body `ok`; checks nothing else |
+| `GET` | `/readyz` | `200` with `{"status":"ok"}`, or `503` with `{"status":"database unavailable"}` / `{"status":"podman unavailable"}` |
 
-| Event                      | Stored key                                |
-| -------------------------- | ----------------------------------------- |
-| a case reports `case.done` | `<commit>/test_v2_<case number>/<relative path>` |
-| the run ends               | `<commit>/outputfiles/<relative path>`    |
-
-The files are moved out of the workspace, so only the current case's files are on
-disk at any moment. Each file is bounded by the case's own file-size limit, which
-the monitor already turns into a kernel limit (`RLIMIT_FSIZE`): the harness
-collects whatever the program wrote, with no fixed cutoff of its own. The bound is
-per case, never shared by the run, so one case writing a large file does not stop
-the following cases' files from being published. A case configured without a limit
-falls back to `JUDGE_MAX_ARTIFACT_BYTES`, which is also the bound for files written
-outside any case's directory. The runner's internal reports (`compilation.*`,
-per-case `.output`, `.error`, `.monitor_out`, `.monitor_err`) are excluded, and
-only regular files are read: a symlink planted in the workspace is never
-followed.
+`/readyz` performs the same PostgreSQL and Podman check as the `Ready` RPC with
+the same 3-second budget. The judge image is `scratch` and does not implement a
+Docker `HEALTHCHECK`; Compose reports the container as running, not as healthy.
+The Ansible deployment does not declare success until `/readyz` returns `200`.
 
 ## Contract with the backend
 
-| Direction       | Mechanism                                       | Durability                                       |
-| --------------- | ----------------------------------------------- | ------------------------------------------------ |
-| backend → judge | `POST /v1/runs/{id}` wake                       | best effort; the queue is durable                |
-| backend → judge | `GET /readyz` before a submission               | required                                         |
-| judge → backend | `GET /v1/runs/{id}/events` (backend subscribes) | replayable in memory for `JUDGE_EVENT_RETENTION` |
-| backend → judge | `GET`/`HEAD /v1/runs/{id}/output`               | file on the judge host                           |
-| both            | PostgreSQL `commits` row                        | durable                                          |
+| Direction | Mechanism | Durability |
+| --- | --- | --- |
+| backend → judge | `Ready` unary RPC before a submission | required |
+| backend → judge | `Wake` unary RPC | best effort; the queue is durable |
+| judge → backend | `Events` server stream (backend subscribes) | replayable in memory for `JUDGE_EVENT_RETENTION` |
+| both | PostgreSQL `commits` row | durable |
+
+The browser contract is unchanged: the backend's
+`GET /api/v1/submissions/{id}/events` still emits SSE with the same JSON frame
+shape, and the generated-file listing is still pushed over the output WebSocket.
+The backend re-renders each typed protobuf event into those frames; the browser
+never talks to the judge.
 
 The judge writes **only the claim** to `commits`. Every other write is the
 backend's. This split is what lets the judge be replaced or scaled without

@@ -95,7 +95,9 @@ func (t *RunTimings) RecordMonitor(
 }
 
 // RecordDetail adds a phase with small metadata (for example the image name and
-// whether it had to be pulled).
+// whether it had to be pulled). The detail travels as a protobuf Struct, so its
+// values must be JSON-representable and every number becomes a float64: do not
+// put integers above 2^53 (or non-JSON values such as time.Time) here.
 func (t *RunTimings) RecordDetail(
 	phase string, duration time.Duration, detail map[string]any,
 ) {

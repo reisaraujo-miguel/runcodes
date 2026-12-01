@@ -21,8 +21,10 @@ deploy it, use [Deployment](../deployment/index.md).
 | `make` | any | judge targets and observability helpers |
 | Node.js | 20 or 22 | the documentation site only |
 
-The backend and judge use separate Go modules and separate minimum versions.
-Check `backend/go.mod` and `judge/go.mod` if your toolchain is older.
+The backend and judge use separate Go modules and separate minimum versions;
+both consume the shared `proto/` module through a local `replace` directive.
+Check `backend/go.mod`, `judge/go.mod` and `proto/go.mod` if your toolchain is
+older.
 
 ## Get the code
 
@@ -103,7 +105,8 @@ RUNCODES_DB_PASSWORD='the value of RUNCODES_DB_APP_PASSWORD'
 RUNCODES_DB_NAME=runcodes
 RUNCODES_DB_SSLMODE=disable
 
-RUNCODES_JUDGE_URL=http://127.0.0.1:9000
+# gRPC target; the judge has no HTTP application API
+RUNCODES_JUDGE_ADDR=127.0.0.1:9000
 RUNCODES_JUDGE_TOKEN='the value of RUNCODES_JUDGE_TOKEN'
 
 RUNCODES_S3_ENDPOINT=http://127.0.0.1:8333
@@ -120,7 +123,9 @@ RUNCODES_SMTP_FROM='RunCodes <no-reply@runcodes.local>'
 RUNCODES_PUBLIC_URL=http://localhost:5173
 ```
 
-The backend loads `.env` from its working directory. Start it in debug mode:
+The backend loads `.env` from its working directory. `RUNCODES_JUDGE_ADDR` is a
+gRPC target (`host:port`), not a URL; the backend has no HTTP client for the
+judge. Start it in debug mode:
 
 ```bash
 go run . -debug
@@ -186,7 +191,7 @@ JUDGE_RUNNER_IMAGE_TAG=latest
 rootless Podman socket that is the same absolute path. The directory must be
 writable by the user that runs the judge and by the submitted containers.
 
-Check readiness:
+Check readiness (HTTP infrastructure probe; the backend uses the `Ready` gRPC):
 
 ```bash
 curl -s http://localhost:9000/readyz | jq
@@ -240,7 +245,7 @@ start, not on every reload.
 | --- | --- | --- |
 | Frontend dev server | <http://localhost:5173> | Vite, hot reload |
 | Backend | <http://localhost:8443> | direct API |
-| Judge | <http://localhost:9000> | readiness and internal API |
+| Judge | <http://localhost:9000> | HTTP health probes; gRPC API on the same port |
 | SeaweedFS | <http://localhost:8333> | S3 endpoint, loopback |
 | smtp4dev | <http://localhost:8081> | caught mail; SMTP on 1025 |
 | PostgreSQL | `127.0.0.1:5432` | owner and service roles |
@@ -273,6 +278,9 @@ Run the checks for the service you changed. The full matrix is in
 
 # Judge
 (cd judge && make test && make vet)
+
+# Shared gRPC contract
+(cd proto && go vet ./...)
 
 # Frontend
 (cd frontend && bun run format:check && bun run lint && bun run check-svg && bun test && bun run build)
@@ -384,7 +392,8 @@ TLS in front.
 
 The socket did not exist when the podman client tried to connect, or the judge
 cannot reach it. Check the path, start `podman.socket`, and confirm the judge
-process runs as a user that can open the socket:
+process runs as a user that can open the socket (the `/readyz` call below is the
+public HTTP infrastructure probe):
 
 ```bash
 ls -l /run/user/$(id -u)/podman/podman.sock

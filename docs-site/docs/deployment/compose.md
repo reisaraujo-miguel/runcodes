@@ -43,11 +43,19 @@ The observability stack is a **separate opt-in overlay**; see
 
 Only the frontend publishes on a network interface. The backend, judge,
 database, SeaweedFS and smtp4dev bind to loopback. The backend and judge reach
-each other and the data services over the internal `runcodes-network`. Every
-host port above is overridable from `.env` (`FRONTEND_HTTP_PORT`,
-`FRONTEND_HTTPS_PORT`, `BACKEND_PORT`, `JUDGE_PORT`, `DATABASE_PORT`,
-`SEAWEED_S3_PORT`, `SMTP4DEV_WEB_PORT`, `SMTP4DEV_SMTP_PORT`), which lets a
-second stack run on the same machine.
+each other and the data services over the internal `runcodes-network`. The
+backend talks to the judge's gRPC API; the judge's HTTP endpoints are only the
+`/healthz` and `/readyz` infrastructure probes. Every host port above is
+overridable from `.env` (`FRONTEND_HTTP_PORT`, `FRONTEND_HTTPS_PORT`,
+`BACKEND_PORT`, `JUDGE_PORT`, `DATABASE_PORT`, `SEAWEED_S3_PORT`,
+`SMTP4DEV_WEB_PORT`, `SMTP4DEV_SMTP_PORT`), which lets a second stack run on the
+same machine.
+
+The backend and judge images are built from the repository root, because their
+builds import the shared `proto/` module. The Compose file therefore uses
+`build: {context: ., dockerfile: backend/Dockerfile}` for the backend and the
+equivalent `judge/Dockerfile` for the judge; the frontend and database keep
+their own service directories as the context.
 
 Caddy handles two jobs: it serves the SPA with a client-side-routing fallback,
 and it reverse-proxies `/api/*` to `backend:8443`. That keeps the API same-origin
@@ -135,6 +143,7 @@ podman compose up -d --build
 podman compose ps
 
 curl -s http://localhost:8080/api/v1/settings/public | jq
+# Judge HTTP infrastructure probe; the gRPC API stays on the internal network.
 curl -s http://localhost:9000/readyz | jq
 ```
 

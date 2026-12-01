@@ -40,7 +40,11 @@ services:
       - runcodes-network
 
   backend:
-    build: ./backend/
+    # Built from the repository root: the backend and the judge share the gRPC
+    # contract module in proto/ (see .dockerignore).
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     ports:
       # Host-local only: the API is served through the Caddy proxy. Loopback
@@ -60,7 +64,8 @@ services:
       RUNCODES_DB_USER: "runcodes_app"
       RUNCODES_DB_PASSWORD: "${RUNCODES_DB_APP_PASSWORD:?RUNCODES_DB_APP_PASSWORD must be set}"
       RUNCODES_DB_NAME: "runcodes"
-      RUNCODES_JUDGE_URL: "http://judge:9000"
+      # gRPC target, not a URL: the backend has no HTTP client for the judge.
+      RUNCODES_JUDGE_ADDR: "judge:9000"
       RUNCODES_JUDGE_TOKEN: "${RUNCODES_JUDGE_TOKEN:?RUNCODES_JUDGE_TOKEN must be set}"
       # Must stay longer than the judge's end-to-end budget below. The backend
       # marks a run stale after this age and closes its event stream.
@@ -122,7 +127,11 @@ services:
   # It shares the host's exec directory with the podman service, so
   # JUDGE_EXEC_DIR_REMOTE must be the *host* absolute path of ./exec.
   judge:
-    build: ./judge/
+    # Built from the repository root: the judge and the backend share the gRPC
+    # contract module in proto/ (see .dockerignore).
+    build:
+      context: .
+      dockerfile: judge/Dockerfile
     restart: unless-stopped
     ports:
       # Loopback only. The backend reaches the judge over the compose network, so
@@ -159,7 +168,7 @@ services:
       JUDGE_RUNNER_IMAGE_TAG: "${RUNCODES_RUNNER_IMAGE_TAG:-latest}"
       JUDGE_IMAGE_FORMAT: "${JUDGE_IMAGE_FORMAT:-}"
       JUDGE_CONTAINER_TMPFS_BYTES: "${JUDGE_CONTAINER_TMPFS_BYTES:-268435456}"
-      # Required: without it the judge refuses every /v1 request, because the API
+      # Required: without it the judge refuses every gRPC call, because the API
       # serves other people's submissions and outputs.
       JUDGE_AUTH_TOKEN: "${RUNCODES_JUDGE_TOKEN:?RUNCODES_JUDGE_TOKEN must be set}"
       # Keep this below RUNCODES_JUDGE_STALE_TIMEOUT (35m by default).

@@ -38,7 +38,7 @@ flowchart LR
     Caddy --> Backend["Backend API"]
     Backend -->|SQL| PG[("PostgreSQL")]
     Backend -->|S3| Seaweed[("SeaweedFS")]
-    Backend -->|"wake / SSE"| Judge["Judge"]
+    Backend -->|"gRPC Ready · Wake · Events"| Judge["Judge"]
     Judge -->|SQL| PG
     Judge -->|S3| Seaweed
     Judge -->|Podman| Runners["Runner containers"]
@@ -73,8 +73,9 @@ flowchart LR
 
 ### Backend
 
-- inbound HTTP spans (`otelchi`), outbound judge/S3 HTTP spans (`otelhttp`), and
-  database spans (`otelsql`);
+- inbound HTTP spans (`otelchi`), gRPC client spans for the judge (`otelgrpc`,
+  `rpc.system=grpc`, e.g. `runcodes.judge.v1.JudgeService/Events`), outbound S3
+  HTTP spans (`otelhttp`) and database spans (`otelsql`);
 - HTTP server metrics using the chi route pattern, not the raw path;
 - `TraceId` and `X-Trace-Sampled` response headers;
 - structured logs with `trace_id`/`span_id`, forwarded as OTLP logs to Loki;
@@ -83,6 +84,9 @@ flowchart LR
 
 ### Judge
 
+- gRPC server spans for `Ready`, `Wake` and `Events` (`otelgrpc`): `Ready` and
+  `Wake` continue the backend request's trace context, while `Events` is a
+  background stream correlated by commit id;
 - `judge.process_commit` root span per claimed commit, keyed by
   `runcodes.commit.id`;
 - `judge.prepare_workspace`, `judge.run_container`, and one
@@ -104,7 +108,9 @@ flowchart LR
 
 - node-exporter on each host;
 - postgres-exporter and redis-exporter on the data host;
-- blackbox-exporter probes for the public frontend and service health endpoints;
+- blackbox-exporter probes for the public frontend and service health endpoints.
+  The judge probes are still the HTTP `/healthz` and `/readyz` URLs; the `/v1`
+  HTTP metrics are gone, replaced by gRPC RPC instrumentation;
 - Tempo's metrics-generator produces span metrics and service graphs and
   remote-writes them to Prometheus.
 

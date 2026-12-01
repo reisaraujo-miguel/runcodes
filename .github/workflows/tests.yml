@@ -29,7 +29,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            proto/go.sum
 
       - name: Check formatting
         run: |
@@ -45,6 +47,34 @@ jobs:
 
       - name: Test
         run: go test -count=1 -race ./...
+
+  contract:
+    name: Contract (Go protobuf)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: proto
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: proto/go.mod
+          cache-dependency-path: proto/go.sum
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::the following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
 
   judge:
     name: Judge (Go)
@@ -66,7 +96,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: judge/go.mod
-          cache-dependency-path: judge/go.sum
+          cache-dependency-path: |
+            judge/go.sum
+            proto/go.sum
 
       - name: Check formatting
         run: |
@@ -302,7 +334,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            proto/go.sum
 
       - name: Create the migration databases
         run: |

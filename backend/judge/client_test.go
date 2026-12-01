@@ -2,188 +2,287 @@ package judge
 
 import (
 	"context"
+	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
+	"net"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/runcodes/config"
 )
 
-// useJudgeConfig points the client at a judge for the duration of a test.
-func useJudgeConfig(t *testing.T, baseURL, token string) {
+// fakeJudge is a minimal JudgeService implementation for the client tests.
+type fakeJudge struct {
+	judgev1.UnimplementedJudgeServiceServer
+
+	readyErr  error
+	wakeErr   error
+	events    func(*judgev1.EventsRequest, judgev1.JudgeService_EventsServer) error
+	readyCall atomic.Int32
+	wakeCall  atomic.Int32
+	lastWake  atomic.Int64
+}
+
+func (f *fakeJudge) Ready(
+	context.Context, *judgev1.ReadyRequest,
+) (*judgev1.ReadyResponse, error) {
+	f.readyCall.Add(1)
+
+	if f.readyErr != nil {
+		return nil, status.Error(codes.Unavailable, f.readyErr.Error())
+	}
+
+	return &judgev1.ReadyResponse{Status: "ok"}, nil
+}
+
+func (f *fakeJudge) Wake(
+	_ context.Context, req *judgev1.WakeRequest,
+) (*judgev1.WakeResponse, error) {
+	f.wakeCall.Add(1)
+	f.lastWake.Store(req.GetCommitId())
+
+	if f.wakeErr != nil {
+		return nil, status.Error(codes.Internal, f.wakeErr.Error())
+	}
+
+	return &judgev1.WakeResponse{CommitId: req.GetCommitId(), Accepted: true}, nil
+}
+
+func (f *fakeJudge) Events(
+	req *judgev1.EventsRequest, stream judgev1.JudgeService_EventsServer,
+) error {
+	if f.events != nil {
+		return f.events(req, stream)
+	}
+
+	return nil
+}
+
+// startJudge serves impl on a loopback listener and returns its address.
+func startJudge(t *testing.T, impl judgev1.JudgeServiceServer, opts ...grpc.ServerOption) string {
 	t.Helper()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	server := grpc.NewServer(opts...)
+	judgev1.RegisterJudgeServiceServer(server, impl)
+	go func() { _ = server.Serve(lis) }()
+	t.Cleanup(server.Stop)
+
+	return lis.Addr().String()
+}
+
+// useJudgeConfig points the client at a judge for the duration of a test.
+func useJudgeConfig(t *testing.T, addr, token string) {
+	t.Helper()
+
+	// The connection is process-wide; a test must not reuse one from another
+	// test's server.
+	closeClient()
 
 	previous := config.C
 	config.C = &config.Config{
-		Judge: config.JudgeConfig{URL: baseURL, Token: token},
+		Judge: config.JudgeConfig{Addr: addr, Token: token},
 	}
-	t.Cleanup(func() { config.C = previous })
+	t.Cleanup(func() {
+		closeClient()
+		config.C = previous
+	})
 }
 
 func TestReady(t *testing.T) {
-	var path string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	useJudgeConfig(t, server.URL, "")
+	fake := &fakeJudge{}
+	addr := startJudge(t, fake)
+	useJudgeConfig(t, addr, "")
 
 	if err := Ready(context.Background()); err != nil {
 		t.Fatalf("Ready returned error: %v", err)
 	}
-	if path != "/readyz" {
-		t.Fatalf("expected /readyz, got %q", path)
+	if got := fake.readyCall.Load(); got != 1 {
+		t.Fatalf("ready calls = %d, want 1", got)
 	}
 }
 
 func TestReadyErrors(t *testing.T) {
-	t.Run("not ok status", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}))
-		defer server.Close()
-		useJudgeConfig(t, server.URL, "")
+	t.Run("judge reports not ready", func(t *testing.T) {
+		fake := &fakeJudge{readyErr: errors.New("podman unavailable")}
+		addr := startJudge(t, fake)
+		useJudgeConfig(t, addr, "")
 
 		if err := Ready(context.Background()); err == nil {
-			t.Fatal("expected an error for a 503 readiness response")
+			t.Fatal("expected an error for a failed readiness check")
 		}
 	})
 
 	t.Run("unreachable", func(t *testing.T) {
-		useJudgeConfig(t, "http://127.0.0.1:1", "")
+		useJudgeConfig(t, "127.0.0.1:1", "")
 
-		if err := Ready(context.Background()); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		if err := Ready(ctx); err == nil {
 			t.Fatal("expected an error for an unreachable judge")
 		}
 	})
 }
 
 func TestWake(t *testing.T) {
-	var (
-		method string
-		path   string
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method, path = r.Method, r.URL.Path
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer server.Close()
-
-	useJudgeConfig(t, server.URL, "")
+	fake := &fakeJudge{}
+	addr := startJudge(t, fake)
+	useJudgeConfig(t, addr, "")
 
 	if err := Wake(context.Background(), 42); err != nil {
 		t.Fatalf("Wake returned error: %v", err)
 	}
-	if method != http.MethodPost || path != "/v1/runs/42" {
-		t.Fatalf("unexpected request %s %s", method, path)
+	if got := fake.wakeCall.Load(); got != 1 {
+		t.Fatalf("wake calls = %d, want 1", got)
+	}
+	if got := fake.lastWake.Load(); got != 42 {
+		t.Fatalf("woken commit = %d, want 42", got)
 	}
 }
 
 func TestWakeErrors(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	useJudgeConfig(t, server.URL, "")
+	fake := &fakeJudge{wakeErr: errors.New("boom")}
+	addr := startJudge(t, fake)
+	useJudgeConfig(t, addr, "")
 
 	if err := Wake(context.Background(), 1); err == nil {
-		t.Fatal("expected an error for a 500 wake response")
+		t.Fatal("expected an error for a failed wake")
 	}
 }
 
 func TestRequestAddsToken(t *testing.T) {
-	var authorization string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorization = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	tokens := make(chan string, 1)
+	interceptor := func(
+		ctx context.Context, req any, _ *grpc.UnaryServerInfo,
+		handler grpc.UnaryHandler,
+	) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		values := md.Get("authorization")
+		if len(values) == 0 {
+			tokens <- ""
+		} else {
+			tokens <- values[0]
+		}
+		return handler(ctx, req)
+	}
 
-	useJudgeConfig(t, server.URL, "s3cret")
+	fake := &fakeJudge{}
+	addr := startJudge(t, fake, grpc.UnaryInterceptor(interceptor))
+	useJudgeConfig(t, addr, "s3cret")
 
 	if err := Ready(context.Background()); err != nil {
 		t.Fatalf("Ready returned error: %v", err)
 	}
-	if authorization != "Bearer s3cret" {
-		t.Fatalf("expected bearer token, got %q", authorization)
+
+	select {
+	case authorization := <-tokens:
+		if authorization != "Bearer s3cret" {
+			t.Fatalf("expected bearer token, got %q", authorization)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the server saw no request")
 	}
 }
 
 func TestOpenEvents(t *testing.T) {
-	t.Run("streams frames", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/v1/runs/7/events" {
-				t.Errorf("unexpected path %q", r.URL.Path)
+	t.Run("streams events", func(t *testing.T) {
+		fake := &fakeJudge{events: func(
+			req *judgev1.EventsRequest, stream judgev1.JudgeService_EventsServer,
+		) error {
+			if req.GetCommitId() != 7 || req.GetFromSeq() != 5 {
+				return status.Error(codes.InvalidArgument, "unexpected request")
 			}
-			if got := r.URL.Query().Get("from"); got != "5" {
-				t.Errorf("expected from=5, got %q", got)
+			for _, event := range []*judgev1.Event{
+				{Type: "status", CommitId: 7, Seq: 6, Payload: &judgev1.Event_Status{
+					Status: &judgev1.StatusEvent{Status: "running"},
+				}},
+				{Type: "error", CommitId: 7, Seq: 7, Payload: &judgev1.Event_Error{
+					Error: &judgev1.ErrorEvent{Message: "boom"},
+				}},
+			} {
+				if err := stream.Send(event); err != nil {
+					return err
+				}
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, "event: status\nid: 5\ndata: {\"type\":\"status\"}\n\n")
-		}))
-		defer server.Close()
-		useJudgeConfig(t, server.URL, "")
+			return nil
+		}}
+		addr := startJudge(t, fake)
+		useJudgeConfig(t, addr, "")
 
-		resp, err := openEvents(context.Background(), 7, 5)
+		stream, err := openEvents(context.Background(), 7, 5)
 		if err != nil {
 			t.Fatalf("openEvents returned error: %v", err)
 		}
-		defer resp.Body.Close()
 
-		var frames []SSEFrame
-		if err := ParseSSE(resp.Body, func(frame SSEFrame) error {
-			frames = append(frames, frame)
-			return nil
-		}); err != nil {
-			t.Fatalf("ParseSSE returned error: %v", err)
+		first, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("receive: %v", err)
 		}
-		if len(frames) != 1 || frames[0].Event != "status" {
-			t.Fatalf("unexpected frames: %+v", frames)
+		if first.GetType() != "status" || first.GetSeq() != 6 {
+			t.Fatalf("unexpected event: %+v", first)
+		}
+
+		second, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("receive: %v", err)
+		}
+		if second.GetType() != "error" || second.GetError().GetMessage() != "boom" {
+			t.Fatalf("unexpected event: %+v", second)
+		}
+
+		if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
+			t.Fatalf("final Recv = %v, want io.EOF", err)
 		}
 	})
 
-	t.Run("error status", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-		defer server.Close()
-		useJudgeConfig(t, server.URL, "")
+	t.Run("propagates stream errors", func(t *testing.T) {
+		fake := &fakeJudge{events: func(
+			*judgev1.EventsRequest, judgev1.JudgeService_EventsServer,
+		) error {
+			return status.Error(codes.Unavailable, "judge restarting")
+		}}
+		addr := startJudge(t, fake)
+		useJudgeConfig(t, addr, "")
 
-		if _, err := openEvents(context.Background(), 7, 0); err == nil {
-			t.Fatal("expected an error for a 404 stream response")
+		stream, err := openEvents(context.Background(), 7, 0)
+		if err == nil {
+			_, err = stream.Recv()
+		}
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("code = %v, want Unavailable (%v)", status.Code(err), err)
 		}
 	})
 
 	t.Run("unreachable", func(t *testing.T) {
-		useJudgeConfig(t, "http://127.0.0.1:1", "")
+		useJudgeConfig(t, "127.0.0.1:1", "")
 
-		if _, err := openEvents(context.Background(), 7, 0); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		stream, err := openEvents(ctx, 7, 0)
+		if err == nil {
+			_, err = stream.Recv()
+		}
+		if err == nil {
 			t.Fatal("expected an error for an unreachable judge")
 		}
 	})
 }
 
-// TestNewRequestRejectsBadURL documents the second line of defence: config.Load
-// rejects a malformed URL at startup, and the request builder fails on one that
-// was injected directly.
-func TestNewRequestRejectsBadURL(t *testing.T) {
-	useJudgeConfig(t, "://not-a-url", "")
-
-	if _, err := newRequest(context.Background(), http.MethodGet, "/readyz", nil); err == nil {
-		t.Fatal("expected an error for a malformed judge URL")
-	}
-}
-
-func TestParseSSEStopsOnHandlerError(t *testing.T) {
-	sentinel := io.ErrUnexpectedEOF
-	err := ParseSSE(strings.NewReader("event: status\ndata: a\n\nevent: status\ndata: b\n\n"),
-		func(SSEFrame) error { return sentinel })
-	if err != sentinel {
-		t.Fatalf("expected handler error to propagate, got %v", err)
-	}
+func TestCloseClientIsIdempotent(t *testing.T) {
+	closeClient()
+	closeClient()
 }

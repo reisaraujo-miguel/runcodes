@@ -28,8 +28,9 @@ flowchart LR
 
 The API stores the commit before any worker sees it. The judge claims a queued
 commit with `FOR UPDATE SKIP LOCKED`, runs one container for the whole
-submission, and streams one event per test case. PostgreSQL remains the source
-of truth; the live stream is a view of what the judge reported. See
+submission, and publishes one typed event per test case to the gRPC stream the
+backend consumes. PostgreSQL remains the source of truth; the live stream is a
+view of what the judge reported. See
 [Submissions & live judging](./submissions.md) for the event contract.
 
 ## Compilation
