@@ -31,18 +31,26 @@ jobs:
       matrix:
         include:
           - service: backend
-            context: ./backend
+            # The backend and the judge share proto/, so their images are built
+            # from the repository root.
+            context: .
+            dockerfile: backend/Dockerfile
           - service: frontend
             context: ./frontend
+            # `file` is resolved from the workspace root, not from `context`.
+            dockerfile: frontend/Dockerfile
           - service: database
             context: ./database
+            # `file` is resolved from the workspace root, not from `context`.
+            dockerfile: database/Dockerfile
             # The database image upgrades Alpine packages at build time; the
             # per-run value keeps the build cache from serving a stale, still
             # vulnerable layer.
             build-args: |
               APK_CACHE_BUST=${{ github.run_id }}
           - service: judge
-            context: ./judge
+            context: .
+            dockerfile: judge/Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,6 +62,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           # Load into the local docker daemon so Trivy can scan it.
           load: true
           tags: runcodes-${{ matrix.service }}:ci
