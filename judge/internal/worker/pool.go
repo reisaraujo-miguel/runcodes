@@ -47,8 +47,8 @@ func New(cfg *config.Config, st Store, processor Processor, logger *slog.Logger)
 	}
 }
 
-// Wake nudges the poll loop to look for work immediately (used by the API's
-// POST /v1/runs/{id}).
+// Wake nudges the poll loop to look for work immediately (used by the gRPC
+// Wake RPC).
 func (p *Pool) Wake() {
 	select {
 	case p.wake <- struct{}{}:

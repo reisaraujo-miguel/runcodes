@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	judgev1 "github.com/runcodes-icmc/runcodes/proto/judge/v1"
 
 	"github.com/runcodes-icmc/judge/internal/config"
 	"github.com/runcodes-icmc/judge/internal/events"
@@ -215,14 +216,14 @@ func TestQueueCaseOutputsExplainsTheCommitBudget(t *testing.T) {
 	if len(frames) != 2 {
 		t.Fatalf("artifact events = %d, want 2: %v", len(frames), frames)
 	}
-	if got := frames[1]["state"]; got != events.ArtifactFailed {
+	if got := frames[1].GetState(); got != events.ArtifactFailed {
 		t.Fatalf("second state = %v, want failed", got)
 	}
-	if got := frames[1]["reason"]; got != events.ArtifactReasonBudgetExceeded {
+	if got := frames[1].GetReason(); got != events.ArtifactReasonBudgetExceeded {
 		t.Fatalf("reason = %v, want %s", got, events.ArtifactReasonBudgetExceeded)
 	}
-	if got := frames[1]["limit_bytes"]; got != float64(4) {
-		t.Fatalf("limit_bytes = %v, want 4", got)
+	if got := frames[1].GetLimitBytes(); got != 4 {
+		t.Fatalf("limit_bytes = %d, want 4", got)
 	}
 	if len(store.uploaded) != 0 {
 		t.Fatalf("uploaded = %v, want nothing", store.uploaded)
@@ -257,10 +258,10 @@ func TestQueueCaseOutputsRefusesTheNextCaseAfterTheBudget(t *testing.T) {
 	if len(frames) != 1 {
 		t.Fatalf("artifact events = %d, want one failure: %v", len(frames), frames)
 	}
-	if got := frames[0]["state"]; got != events.ArtifactFailed {
+	if got := frames[0].GetState(); got != events.ArtifactFailed {
 		t.Fatalf("state = %v, want failed", got)
 	}
-	if got := frames[0]["reason"]; got != events.ArtifactReasonBudgetExceeded {
+	if got := frames[0].GetReason(); got != events.ArtifactReasonBudgetExceeded {
 		t.Fatalf("reason = %v, want %s", got, events.ArtifactReasonBudgetExceeded)
 	}
 	if len(store.uploaded) != 0 {
@@ -314,16 +315,14 @@ func TestQueueCaseOutputsKeepsPublishingAfterAFileDoesNotFit(t *testing.T) {
 
 	// The two cases upload concurrently, so match the frames by case instead of
 	// by position.
-	last := map[float64]map[string]any{}
+	last := map[int64]*judgev1.ArtifactEvent{}
 	for _, frame := range frames {
-		if id, ok := frame["test_case_id"].(float64); ok {
-			last[id] = frame
-		}
+		last[frame.GetTestCaseId()] = frame
 	}
-	if got := last[5]["reason"]; got != events.ArtifactReasonBudgetExceeded {
+	if got := last[5].GetReason(); got != events.ArtifactReasonBudgetExceeded {
 		t.Fatalf("case 5 failure reason = %v, want %s", got, events.ArtifactReasonBudgetExceeded)
 	}
-	if got := last[6]["state"]; got != events.ArtifactReady {
+	if got := last[6].GetState(); got != events.ArtifactReady {
 		t.Fatalf("case 6 final state = %v, want %s", got, events.ArtifactReady)
 	}
 }
@@ -367,10 +366,10 @@ func TestQueueCaseOutputsExplainsAnEmptyCollection(t *testing.T) {
 	if len(frames) != 2 {
 		t.Fatalf("artifact events = %d, want 2: %v", len(frames), frames)
 	}
-	if got := frames[1]["state"]; got != events.ArtifactFailed {
+	if got := frames[1].GetState(); got != events.ArtifactFailed {
 		t.Fatalf("second state = %v, want failed", got)
 	}
-	if got := frames[1]["reason"]; got != events.ArtifactReasonNothingToPublish {
+	if got := frames[1].GetReason(); got != events.ArtifactReasonNothingToPublish {
 		t.Fatalf("reason = %v, want %s", got, events.ArtifactReasonNothingToPublish)
 	}
 }
@@ -968,21 +967,18 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("condition was not met before the deadline")
 }
 
-// artifactEvents drains the subscription and returns the artifact frames in order.
-func artifactEvents(sub *events.Subscription) []map[string]any {
-	var frames []map[string]any
+// artifactEvents drains the subscription and returns the artifact payloads in
+// order.
+func artifactEvents(sub *events.Subscription) []*judgev1.ArtifactEvent {
+	var frames []*judgev1.ArtifactEvent
 	for {
 		select {
 		case frame, ok := <-sub.Ch:
 			if !ok {
 				return frames
 			}
-			if frame.Name != events.NameArtifact {
-				continue
-			}
-			var payload map[string]any
-			if err := json.Unmarshal(frame.Data, &payload); err == nil {
-				frames = append(frames, payload)
+			if artifact := frame.Event.GetArtifact(); artifact != nil {
+				frames = append(frames, artifact)
 			}
 		default:
 			return frames
@@ -1017,11 +1013,11 @@ func TestQueueCaseOutputsAnnouncesPendingThenReady(t *testing.T) {
 		t.Fatalf("artifact events = %d, want 2: %v", len(frames), frames)
 	}
 	for i, want := range []string{events.ArtifactPending, events.ArtifactReady} {
-		if got := frames[i]["state"]; got != want {
+		if got := frames[i].GetState(); got != want {
 			t.Fatalf("event %d state = %v, want %s", i, got, want)
 		}
-		if got := frames[i]["test_case_id"]; got != float64(5) {
-			t.Fatalf("event %d test_case_id = %v, want 5", i, got)
+		if got := frames[i].GetTestCaseId(); got != 5 {
+			t.Fatalf("event %d test_case_id = %d, want 5", i, got)
 		}
 	}
 }
@@ -1053,10 +1049,10 @@ func TestQueueCaseOutputsAnnouncesFailure(t *testing.T) {
 	if len(frames) != 2 {
 		t.Fatalf("artifact events = %d, want 2: %v", len(frames), frames)
 	}
-	if got := frames[0]["state"]; got != events.ArtifactPending {
+	if got := frames[0].GetState(); got != events.ArtifactPending {
 		t.Fatalf("first state = %v, want pending", got)
 	}
-	if got := frames[1]["state"]; got != events.ArtifactFailed {
+	if got := frames[1].GetState(); got != events.ArtifactFailed {
 		t.Fatalf("second state = %v, want failed", got)
 	}
 }
@@ -1089,10 +1085,10 @@ func TestQueueCaseOutputsAnnouncesAnUnusableStore(t *testing.T) {
 	if len(frames) != 2 {
 		t.Fatalf("artifact events = %d, want 2: %v", len(frames), frames)
 	}
-	if got := frames[0]["state"]; got != events.ArtifactPending {
+	if got := frames[0].GetState(); got != events.ArtifactPending {
 		t.Fatalf("first state = %v, want pending", got)
 	}
-	if got := frames[1]["state"]; got != events.ArtifactFailed {
+	if got := frames[1].GetState(); got != events.ArtifactFailed {
 		t.Fatalf("second state = %v, want failed", got)
 	}
 }
@@ -1538,7 +1534,7 @@ func TestOutputPublisherUploadsInTheBackground(t *testing.T) {
 			if !ok {
 				goto drained
 			}
-			if frame.Name == events.NameArtifact {
+			if frame.Event.GetType() == events.NameArtifact {
 				artifacts++
 			}
 		default:

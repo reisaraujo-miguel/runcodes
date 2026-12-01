@@ -17,9 +17,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -90,10 +88,10 @@ func run() error {
 
 	if cfg.AuthToken == "" {
 		if cfg.AllowInsecureAPI {
-			logger.Warn("JUDGE_AUTH_TOKEN is not set: the /v1 API is unauthenticated " +
+			logger.Warn("JUDGE_AUTH_TOKEN is not set: the gRPC API is unauthenticated " +
 				"(JUDGE_ALLOW_INSECURE=true); do not expose this instance to a network")
 		} else {
-			logger.Error("JUDGE_AUTH_TOKEN is not set: every /v1 request will be refused. " +
+			logger.Error("JUDGE_AUTH_TOKEN is not set: every JudgeService RPC will be refused. " +
 				"Set the token, or JUDGE_ALLOW_INSECURE=true for a local instance")
 		}
 	}
@@ -173,24 +171,19 @@ func run() error {
 		pool.Run(ctx)
 	}()
 
-	srv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           api.New(cfg, st, pc, hub, pool.Wake, logger).Router(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := api.New(cfg, st, pc, hub, pool.Wake, logger)
 
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("judge listening",
 			"addr", cfg.Addr,
+			"transport", "grpc",
 			"concurrency", cfg.Concurrency,
 			"podman", cfg.PodmanURI,
 			"exec_dir", cfg.ExecDir,
 		)
 
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
-		}
+		serverErr <- srv.Serve(ctx)
 	}()
 
 	// The collector starts at the same time as the judge. A startup log emitted
@@ -209,19 +202,23 @@ func run() error {
 
 	select {
 	case <-ctx.Done():
-		logger.Info("shutdown requested")
 	case err := <-serverErr:
 		return err
 	}
 
-	// shutting down the server
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// The server drains its in-flight gRPC streams in Serve. Wait for it,
+	// bounded by its own shutdown deadline plus a small margin, before the
+	// worker pool so a stream can still deliver a run's terminal event.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	// Stop accepting new requests and wait for in-flight requests to finish.
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("http shutdown error", "error", err)
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			return err
+		}
+	case <-shutdownCtx.Done():
+		logger.Warn("server shutdown deadline reached")
 	}
 
 	// The worker pool observed the cancelled context and is draining. Wait for

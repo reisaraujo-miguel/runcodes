@@ -4,17 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
-	"go.opentelemetry.io/otel"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc"
 )
 
 func TestSamplerFromEnv(t *testing.T) {
@@ -92,53 +89,58 @@ func TestLogHandlerAddsTraceIdentity(t *testing.T) {
 	}
 }
 
-func TestTraceContextMiddlewareSetsHeader(t *testing.T) {
-	handler := TraceContextMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	traceID := rec.Header().Get("TraceId")
-	if len(traceID) != 32 || strings.Trim(traceID, "0123456789abcdef") != "" {
-		t.Fatalf("TraceId header = %q, want a 32-character hex trace id", traceID)
+func TestEnsureTraceContextGeneratesLocalIDs(t *testing.T) {
+	ctx := EnsureTraceContext(context.Background())
+	spanContext := trace.SpanContextFromContext(ctx)
+	if !spanContext.IsValid() {
+		t.Fatal("EnsureTraceContext did not provide a valid span context")
 	}
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+
+	// An existing span context is authoritative and must not be replaced.
+	again := trace.SpanContextFromContext(EnsureTraceContext(ctx))
+	if again.TraceID() != spanContext.TraceID() || again.SpanID() != spanContext.SpanID() {
+		t.Fatalf("existing span context was replaced: %v -> %v", spanContext, again)
 	}
 }
 
-func TestHTTPMetricsMiddlewareRecordsRequest(t *testing.T) {
-	reader := sdkmetric.NewManualReader()
-	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	previous := otel.GetMeterProvider()
-	otel.SetMeterProvider(provider)
-	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+func TestUnaryTraceInterceptorEnsuresContext(t *testing.T) {
+	interceptor := UnaryTraceInterceptor()
 
-	router := chi.NewRouter()
-	router.Use(HTTPMetricsMiddleware())
-	router.Get("/hello/{name}", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusTeapot)
-	})
-
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/hello/world", nil))
-
-	var collected metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &collected); err != nil {
-		t.Fatalf("collect metrics: %v", err)
-	}
-
-	found := false
-	for _, scope := range collected.ScopeMetrics {
-		for _, metric := range scope.Metrics {
-			if metric.Name == "http.server.request.duration" {
-				found = true
+	_, err := interceptor(
+		context.Background(), nil, &grpc.UnaryServerInfo{},
+		func(ctx context.Context, _ any) (any, error) {
+			if !trace.SpanContextFromContext(ctx).IsValid() {
+				return nil, errors.New("handler context has no trace id")
 			}
-		}
-	}
-	if !found {
-		t.Fatal("http.server.request.duration was not recorded")
+			return "ok", nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("interceptor returned error: %v", err)
 	}
 }
+
+func TestStreamTraceInterceptorEnsuresContext(t *testing.T) {
+	interceptor := StreamTraceInterceptor()
+
+	err := interceptor(
+		nil, streamWithContext{ctx: context.Background()}, &grpc.StreamServerInfo{},
+		func(_ any, stream grpc.ServerStream) error {
+			if !trace.SpanContextFromContext(stream.Context()).IsValid() {
+				return errors.New("stream context has no trace id")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("interceptor returned error: %v", err)
+	}
+}
+
+// streamWithContext is a grpc.ServerStream whose only useful method is Context.
+type streamWithContext struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s streamWithContext) Context() context.Context { return s.ctx }

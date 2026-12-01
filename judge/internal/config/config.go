@@ -28,11 +28,13 @@ const (
 
 // Config holds every tunable of the judge service.
 type Config struct {
-	// HTTP API.
+	// API. Addr is shared by the gRPC service and the HTTP health probes: cmux
+	// routes each protocol on the same port.
 	Addr      string
 	AuthToken string
-	// AllowInsecureAPI serves /v1 without a token. It exists for a local instance
-	// that nobody else can reach; the default is to refuse those requests.
+	// AllowInsecureAPI serves the gRPC API without a token. It exists for a local
+	// instance that nobody else can reach; the default is to refuse those
+	// requests.
 	AllowInsecureAPI bool
 
 	// Worker pool.

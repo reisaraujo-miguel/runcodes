@@ -92,7 +92,8 @@ func socketAdvice(uri string) string {
 		"(docker compose up -d --force-recreate judge)", path)
 }
 
-// Ready reports whether the podman service responds (used by /readyz).
+// Ready reports whether the podman service responds (used by the Ready RPC
+// and the /readyz HTTP probe).
 //
 // The handshake inside Connect is the whole check: establishing the connection
 // issues GET /_ping, so a client that comes back without an error has already

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -91,44 +90,37 @@ func TestAlertStartupFailurePublishesTheAlert(t *testing.T) {
 		t.Fatal("no alert frame published")
 	}
 
-	if frame.Name != events.NameAlert {
-		t.Fatalf("frame name = %q, want alert", frame.Name)
+	if frame.Event.GetType() != events.NameAlert {
+		t.Fatalf("frame type = %q, want alert", frame.Event.GetType())
 	}
 
-	var payload struct {
-		Type     string         `json:"type"`
-		CommitID int64          `json:"commit_id"`
-		Severity string         `json:"severity"`
-		Code     string         `json:"code"`
-		Message  string         `json:"message"`
-		Details  map[string]any `json:"details"`
+	alert := frame.Event.GetAlert()
+	if alert == nil {
+		t.Fatal("the alert payload is missing")
 	}
-	if err := json.Unmarshal(frame.Data, &payload); err != nil {
-		t.Fatalf("unmarshal alert: %v", err)
+	if frame.Event.GetCommitId() != 6 {
+		t.Fatalf("commit id = %d, want 6", frame.Event.GetCommitId())
 	}
-
-	if payload.CommitID != 6 || payload.Type != events.NameAlert {
-		t.Fatalf("unexpected payload: %+v", payload)
+	if alert.GetSeverity() != model.AlertSeverityCritical || alert.GetCode() != model.AlertStartupTimeout {
+		t.Fatalf("severity/code = %s/%s", alert.GetSeverity(), alert.GetCode())
 	}
-	if payload.Severity != model.AlertSeverityCritical || payload.Code != model.AlertStartupTimeout {
-		t.Fatalf("severity/code = %s/%s", payload.Severity, payload.Code)
-	}
-	if payload.Message == "" {
+	if alert.GetMessage() == "" {
 		t.Fatal("the alert carries no message")
 	}
-	if got := payload.Details["image"]; got != "registry.example.com/runner-python:test" {
+	details := alert.GetDetails().AsMap()
+	if got := details["image"]; got != "registry.example.com/runner-python:test" {
 		t.Fatalf("image = %v", got)
 	}
-	if got := payload.Details["language"]; got != "Python" {
+	if got := details["language"]; got != "Python" {
 		t.Fatalf("language = %v", got)
 	}
-	if got := payload.Details["milestone"]; got != "run.start" {
+	if got := details["milestone"]; got != "run.start" {
 		t.Fatalf("milestone = %v", got)
 	}
-	if got := payload.Details["wait_seconds"]; got != float64(30) {
+	if got := details["wait_seconds"]; got != float64(30) {
 		t.Fatalf("wait_seconds = %v", got)
 	}
-	if got := payload.Details["test_cases"]; got != float64(2) {
+	if got := details["test_cases"]; got != float64(2) {
 		t.Fatalf("test_cases = %v", got)
 	}
 }
