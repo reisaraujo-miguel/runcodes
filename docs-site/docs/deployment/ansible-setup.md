@@ -248,7 +248,7 @@ verification.
 | `setup.yml` | base packages, Podman/podman-compose, assets, optional UFW, subordinate IDs, linger, user manager, `podman.socket`, registry login |
 | `deploy-data.yml` | pulls/starts PostgreSQL, Redis, SeaweedFS and exporters; waits for health; rotates the app password; bootstraps the admin if unset |
 | `deploy-observability.yml` | writes configs, starts the telemetry stack, waits for readiness |
-| `deploy-compute.yml` | pre-pulls runner images, starts the judge with the rootless socket, waits for `/readyz` |
+| `deploy-compute.yml` | pre-pulls runner images, starts the judge with the rootless socket, waits for the `/readyz` HTTP probe |
 | `deploy-edge.yml` | pulls/starts Caddy, API, mail catcher and agents, waits for `/healthz` and `/readyz` |
 | `verify.yml` | waits for endpoints, asserts Prometheus targets and blackbox probes, checks metrics, runs the smoke test |
 
@@ -407,7 +407,9 @@ and hashes the password with bcrypt cost 12.
   is visible without recreating the judge.
 - Application images are pulled by Ansible as `runcodes` before the unit
   restarts; at boot the unit uses local images.
-- The judge's `/readyz` is the authoritative check for PostgreSQL and Podman.
+- The judge's `/readyz` HTTP infrastructure probe is the authoritative check for
+  PostgreSQL and Podman during deployment. The backend uses the judge's `Ready`
+  gRPC before accepting a submission; the probe and the RPC run the same check.
 
 ## Next
 

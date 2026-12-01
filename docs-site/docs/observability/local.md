@@ -76,7 +76,7 @@ rather than changing the bind address:
 | Alert sink | <http://localhost:8085> | test webhook receiver |
 | Frontend | <http://localhost:8080> | the application |
 | Backend | <http://localhost:8443/healthz> | loopback |
-| Judge | <http://localhost:9000/healthz> | loopback |
+| Judge | <http://localhost:9000/healthz> | loopback HTTP infrastructure probe |
 
 The application's readiness is `GET /readyz`: the database is required, and the
 judge is reported as `ok`/`unavailable` without failing readiness. Liveness is
@@ -214,7 +214,8 @@ The smoke test checks:
 
 1. every service is reachable (starts the stack when `SMOKE_START=1`);
 2. a backend request returns a 32-hex `TraceId`;
-3. Prometheus has backend and judge HTTP metrics and the collector target is up;
+3. Prometheus has backend HTTP metrics plus the judge's runtime/queue metrics,
+   and the collector target is up;
 4. Loki returns backend logs with the smoke id, judge logs, and the exact
    trace's log line;
 5. Tempo stores the exact trace id from the response header;

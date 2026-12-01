@@ -81,7 +81,7 @@ export RUNCODES_S3_CREDENTIALS_SECRET="$(openssl rand -hex 24)"
 | `RUNCODES_DB_APP_PASSWORD` | backend | `runcodes_app` role the backend logs in as |
 | `RUNCODES_DB_JUDGE_PASSWORD` | judge | narrower `runcodes_judge` role |
 | `RUNCODES_REDIS_PASSWORD` | Redis, backend | authenticates the cache; an open cache is writable by any container on the bridge |
-| `RUNCODES_JUDGE_TOKEN` | backend, judge | shared bearer token for the judge API |
+| `RUNCODES_JUDGE_TOKEN` | backend, judge | shared bearer token for the backend ↔ judge gRPC API |
 | `RUNCODES_S3_CREDENTIALS_KEY` / `_SECRET` | backend, judge, SeaweedFS | S3 identity for submissions and cases |
 
 Optional variables include `RUNCODES_PUBLIC_URL` (origin used in verification
@@ -117,7 +117,7 @@ podman compose ps
 | --- | --- | --- |
 | Frontend | <http://localhost:8080> | SPA and `/api/*` proxy |
 | Backend | `http://localhost:8443` | loopback only; normally used through `/api` |
-| Judge | <http://localhost:9000> | loopback only |
+| Judge | <http://localhost:9000> | loopback; HTTP probes, gRPC API on the same port |
 | SeaweedFS | <http://localhost:8333> | loopback only |
 | smtp4dev | <http://localhost:8081> | caught mail; SMTP on `127.0.0.1:1025` |
 
@@ -189,9 +189,10 @@ curl -s http://localhost:9000/readyz | jq
 podman compose logs --tail=100 judge
 ```
 
-The judge's readiness endpoint verifies **both** PostgreSQL and Podman. While it
-is not ready, the backend refuses new submissions with `503` instead of queueing
-work that cannot run.
+The call above is the judge's HTTP infrastructure probe. It verifies **both**
+PostgreSQL and Podman, as does the `Ready` gRPC the backend calls before
+accepting a submission. While the judge is not ready, the backend refuses new
+submissions with `503` instead of queueing work that cannot run.
 
 ## First-run troubleshooting
 

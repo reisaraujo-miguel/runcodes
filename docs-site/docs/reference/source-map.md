@@ -23,6 +23,7 @@ and leave the README pointer alone.
 | `frontend/README.md` | how to run and check the SPA |
 | `judge/README.md` | how to build, run and integration-test the judge |
 | `judge/integration/README.md` | integration harness requirements and commands |
+| `proto/README.md` | shared backend ↔ judge gRPC contract, regeneration and compatibility rules |
 | `monitor/README.md` | monitor usage, report format and test |
 | `runners/README.md` | image build, test and the judge contract pointer |
 | `database/README.md` | schema change and migration commands |
@@ -58,7 +59,8 @@ and leave the README pointer alone.
 | Runner images, harness, monitor, release contract | [Runner images & monitor](../services/runners-and-monitor.md) |
 | Schema, Atlas migrations, legacy import | [Database](../services/database.md) |
 | HTTP API (auth, classes, submissions, admin) | [API overview & authentication](../api/index.md) |
-| Internal judge API and event schemas | [Judge API](../api/judge.md) |
+| Internal judge gRPC contract and event schemas | [Judge API](../api/judge.md) |
+| Shared backend ↔ judge contract module | [`proto/judge/v1/judge.proto`](https://github.com/reisaraujo-miguel/runcodes/blob/main/proto/judge/v1/judge.proto) |
 | Deployment paths and topology | [Deployment overview](../deployment/index.md) |
 | Production readiness checklist | [Production checklist](../deployment/checklist.md) |
 | Single host from published images | [Image-based Compose deployment](../deployment/image-compose.md) |

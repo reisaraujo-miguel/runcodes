@@ -197,7 +197,9 @@ observability containers log to the Podman journal; use
 
 The collector exports traces to Tempo over OTLP/gRPC. Data includes:
 
-- inbound HTTP (`otelchi`) and outbound HTTP (`otelhttp`) spans;
+- inbound HTTP (`otelchi`) spans, gRPC client/server spans for the backend ↔
+  judge calls (`otelgrpc`: `Ready`, `Wake` and the `Events` stream), and outbound
+  S3 HTTP (`otelhttp`) spans;
 - database spans (`otelsql`) for claims, queries and updates;
 - `judge.process_commit` and per-case `judge.grade_test_case` spans;
 - S3 uploads/downloads;
@@ -243,9 +245,11 @@ one.
 Rules cover:
 
 - observability target down (any scrape job);
-- failing blackbox probes;
-- backend/judge 5xx rate and p95 latency;
-- trace error ratio from Tempo span metrics;
+- failing blackbox probes (the judge probes remain the HTTP `/healthz` and
+  `/readyz` URLs);
+- backend 5xx rate and p95 latency;
+- trace error ratio from Tempo span metrics, including the backend → judge gRPC
+  calls;
 - judge queue depth and stalled queue;
 - no profiles arriving;
 - PostgreSQL down and connections high;

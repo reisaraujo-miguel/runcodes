@@ -36,6 +36,7 @@ covers dependencies, the observability overlay and each service's commands.
 | --- | --- |
 | Backend | `cd backend && gofmt -l . && go vet ./... && go test -race ./...` |
 | Judge | `cd judge && make test` |
+| Contract module | `cd proto && gofmt -l . && go vet ./...` |
 | Frontend | `cd frontend && bun run format:check && bun run lint && bun run check-svg && bun test && bun run build` |
 | Monitor & harness | `./monitor/test/monitor.test.sh && ./runners/test/harness.test.sh` |
 | Docs site | `cd docs-site && npm ci && npm run build` |
@@ -51,6 +52,20 @@ database by hand. The workflow is in
 [`database/README.md`](database/README.md) and the
 [Database guide](https://reisaraujo-miguel.github.io/runcodes/services/database.html#migrations).
 CI fails when the schema and migrations disagree.
+
+## Backend and judge contract changes
+
+Changes to the backend ↔ judge RPCs or event messages go through
+[`proto/judge/v1/judge.proto`](proto/judge/v1/judge.proto). Edit the contract,
+then regenerate the Go bindings from the repository root:
+
+```bash
+make proto        # or: cd proto && make generate
+```
+
+The generated files (`judge.pb.go`, `judge_grpc.pb.go`) are checked in and must
+be committed with the `.proto` change. The generated types are what both
+services compile against.
 
 ## Documentation changes
 

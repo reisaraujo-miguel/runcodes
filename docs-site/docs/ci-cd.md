@@ -13,7 +13,7 @@ it runs, and what a release publishes.
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `tests.yml` | push to `main`/`development`, all PRs, manual | formatting, vet, unit/integration tests, schema and migration checks |
-| `judge-integration.yml` | judge/runner/monitor/schema paths, manual | real PostgreSQL + SeaweedFS + rootless Podman end-to-end grading test |
+| `judge-integration.yml` | judge/proto/runner/monitor/schema paths, manual | real PostgreSQL + SeaweedFS + rootless Podman end-to-end grading test |
 | `trivy-images.yml` | push to `main`, PRs, weekly, manual | build the four application images and scan them with Trivy |
 | `app-images.yml` | `v*.*.*` tag, manual | publish frontend, backend, database and judge to GHCR |
 | `monitor.yml` | called by `runners.yml`, manual | build and publish the monitor image |
@@ -35,6 +35,14 @@ The jobs:
 - `gofmt -l` check;
 - `go vet ./...`;
 - `go test -count=1 -race ./...`.
+
+### Contract (proto)
+
+The shared `proto/` module is its own Go module, so `tests.yml` runs a contract
+job (`gofmt` and `go vet` on it) alongside the backend and judge jobs, which have
+no path filters. `judge-integration.yml` also triggers on `proto/**` changes. The
+bindings are generated manually with `make proto` and checked in, so keep them in
+sync with the `.proto` in the same change.
 
 ### Judge (Go)
 
@@ -92,6 +100,11 @@ and `05-app-role.sh`, then asserts both directions of the role:
 `trivy-images.yml` builds `backend`, `frontend`, `database` and `judge` with Buildx on
 pushes, PRs, a weekly schedule and manual dispatch. Each image is loaded locally
 and scanned by Trivy (`vuln`, `secret`, `misconfig`).
+
+The backend and judge build from the **repository root** (context `.` with
+`dockerfile: backend/Dockerfile` or `judge/Dockerfile`) because their builds need
+the shared `proto/` module in the build context. The frontend and database keep
+their service directories as the context. `app-images.yml` uses the same matrix.
 
 `trivy.yaml` sets:
 

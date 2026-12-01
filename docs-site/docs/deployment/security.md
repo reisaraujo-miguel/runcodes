@@ -69,6 +69,16 @@ database, not trusted from the client. Submission reads are scoped to the owner
 (or staff for the live stream), and a foreign commit is indistinguishable from a
 missing one (`404`).
 
+### Service-to-service transport
+
+The backend talks to the judge over plaintext gRPC on the private network,
+authenticated by the shared `RUNCODES_JUDGE_TOKEN` sent as `authorization: Bearer
+<token>` metadata. The judge returns `Unauthenticated` for a wrong token and
+fails closed with `Unavailable` when no token is configured, unless
+`JUDGE_ALLOW_INSECURE=true` is set for a local-only instance. The judge's HTTP
+surface is limited to the public `/healthz` and `/readyz` infrastructure probes;
+the old `/v1` application API no longer exists. The port is never published.
+
 ### Database roles
 
 The backend logs in as `runcodes_app` and the judge as `runcodes_judge`. Neither

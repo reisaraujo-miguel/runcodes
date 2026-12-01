@@ -81,10 +81,15 @@ Buckets: `<prefix>-commits`, `<prefix>-cases`, `<prefix>-files`,
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RUNCODES_JUDGE_URL` | `http://judge:9000` | absolute http(s) base URL |
+| `RUNCODES_JUDGE_ADDR` | `judge:9000` | gRPC target: `host:port` or a resolver target such as `dns:///judge:9000` |
 | `RUNCODES_JUDGE_TOKEN` | empty | shared bearer token |
 | `RUNCODES_JUDGE_STALE_TIMEOUT` | `35m` | age after which a claimed commit is marked `server_error` |
 | `RUNCODES_JUDGE_MAX_QUEUE_DEPTH` | `100` | queued submissions above which new ones are refused with `503` |
+
+`RUNCODES_JUDGE_ADDR` is a gRPC target, not a URL: the backend has no HTTP
+client for the judge, whose only HTTP surface is the liveness/readiness probes
+used by orchestrators. The legacy `RUNCODES_JUDGE_URL` is still accepted as a
+fallback, with its `http(s)` scheme and trailing slash stripped.
 
 `RUNCODES_JUDGE_STALE_TIMEOUT` must be positive and should be longer than the
 judge's `JUDGE_MAX_RUN_DURATION` plus margin.
@@ -158,19 +163,20 @@ overlay.
 
 Source: `judge/internal/config/config.go`, `judge/.env.example`.
 
-### HTTP and worker pool
+### API and worker pool
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `JUDGE_ADDR` | `:9000` | listen address |
-| `JUDGE_AUTH_TOKEN` / `RUNCODES_JUDGE_TOKEN` | empty | shared bearer token (the first wins) |
-| `JUDGE_ALLOW_INSECURE` | `false` | serve `/v1` without a token; local only |
+| `JUDGE_ADDR` | `:9000` | listen address for the gRPC service and the HTTP health probes (one port, protocol-multiplexed) |
+| `JUDGE_AUTH_TOKEN` / `RUNCODES_JUDGE_TOKEN` | empty | shared bearer token for the gRPC API (the first wins) |
+| `JUDGE_ALLOW_INSECURE` | `false` | serve the gRPC API without a token; local only |
 | `JUDGE_CONCURRENCY` | `4` | maximum concurrent containers; must be ≥ 1 |
 | `JUDGE_POLL_INTERVAL` | `1s` | queue poll interval; must be positive |
-| `JUDGE_EVENT_RETENTION` | `10m` | how long finished runs stay replayable in memory |
+| `JUDGE_EVENT_RETENTION` | `10m` | how long finished runs stay replayable in memory for a reconnecting backend |
 
-Without a token the judge refuses `/v1` with `503` unless
-`JUDGE_ALLOW_INSECURE=true`.
+Without a token the judge refuses every `JudgeService` RPC with `Unavailable`
+unless `JUDGE_ALLOW_INSECURE=true`. The standard health service and the HTTP
+probes stay public.
 
 ### Podman and execution
 

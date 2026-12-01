@@ -32,7 +32,9 @@ telemetry stack, use [Ansible](./ansible-setup.md).
 
 Only the frontend is published on a network interface. The backend, judge,
 database, SeaweedFS and smtp4dev bind to loopback. Caddy serves the SPA and
-reverse-proxies `/api/*` to the backend, so the API is same-origin.
+reverse-proxies `/api/*` to the backend, so the API is same-origin. The backend
+reaches the judge's gRPC API on the internal network; the judge port also serves
+the HTTP `/healthz` and `/readyz` infrastructure probes.
 
 ## Requirements
 
@@ -432,7 +434,7 @@ loopback on the host:
 | Frontend | `https://<RUNCODES_DOMAIN>` (`runcodes.example.com` in the template) |
 | smtp4dev | <http://localhost:8081> |
 | Backend (loopback) | <http://localhost:8443> |
-| Judge (loopback) | <http://localhost:9000> |
+| Judge (loopback) | <http://localhost:9000> (HTTP health probes; the gRPC API is internal) |
 | SeaweedFS S3 (loopback) | <http://localhost:8333> |
 
 ## Mail

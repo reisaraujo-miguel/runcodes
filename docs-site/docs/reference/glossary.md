@@ -83,7 +83,15 @@ student or interrupted by a limit publishes nothing.
 
 **Judge**
 The compute-only Go service that claims queued commits, runs containers, grades
-outputs and streams events. It never writes persistence.
+outputs and streams typed events to the backend. It never writes persistence.
+
+**gRPC**
+The RPC protocol between the backend and the judge. The contract is
+`proto/judge/v1/judge.proto` (`runcodes.judge.v1.JudgeService`), with `Ready` and
+`Wake` unary calls and an `Events` server stream carrying typed protobuf events.
+The transport is plaintext HTTP/2 on the judge's private port, authenticated by
+the shared bearer token. The browser never speaks gRPC; it receives SSE from the
+backend.
 
 **Runner (image)**
 A language-specific container image that compiles and runs a submission. It
@@ -152,8 +160,10 @@ The first migration version. An existing database is *stamped* at a version to
 record that its schema already matches, without executing those migrations.
 
 **SSE (Server-Sent Events)**
-The one-way HTTP stream used for live submission events and the judge's internal
-event log. Heartbeats are `: ping` comments.
+The one-way HTTP stream the **backend** serves to the browser for live submission
+events (`GET /api/v1/submissions/{id}/events`). The backend consumes the judge's
+gRPC `Events` stream and re-renders each event into this browser-facing stream;
+the backend ↔ judge hop is not SSE. Heartbeats are `: ping` comments.
 
 **Snapshot event**
 See *Snapshot*.
@@ -164,7 +174,8 @@ longer than `RUNCODES_JUDGE_STALE_TIMEOUT` as `server_error`.
 
 **Readiness (`/readyz`)**
 Backend: database required, judge informational. Judge: database and Podman
-required. Used before accepting submissions.
+required, exposed both as the `Ready` gRPC and the `/readyz` HTTP infrastructure
+probe. Used before accepting submissions.
 
 **Trace / span**
 OpenTelemetry observability primitives. A trace follows one request; a span is

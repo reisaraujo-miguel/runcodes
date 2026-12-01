@@ -50,7 +50,7 @@ flowchart TB
     end
 
     subgraph Compute["compute — untrusted code, private"]
-        Judge["Judge<br/>:9000 private"]
+        Judge["Judge<br/>:9000 gRPC + HTTP probes"]
         Podman["rootless podman socket"]
         Runners["runner containers"]
         ComputeAgents["node-exporter · Alloy"]
@@ -73,7 +73,7 @@ flowchart TB
     Caddy -->|"/otel/v1/traces"| Collector
     Backend -->|SQL| PG
     Backend -->|S3| Seaweed
-    Backend -->|wake / SSE| Judge
+    Backend -->|gRPC Ready · Wake · Events| Judge
     Judge -->|claim| PG
     Judge -->|source + cases| Seaweed
     Judge --> Podman
@@ -127,9 +127,9 @@ hosts:
 | Image | Source | Workflow |
 | --- | --- | --- |
 | `ghcr.io/runcodes-icmc/runcodes-frontend` | `frontend/` | `app-images.yml` |
-| `ghcr.io/runcodes-icmc/runcodes-backend` | `backend/` | `app-images.yml` |
+| `ghcr.io/runcodes-icmc/runcodes-backend` | `backend/` (built from the repository root) | `app-images.yml` |
 | `ghcr.io/runcodes-icmc/runcodes-database` | `database/` | `app-images.yml` |
-| `ghcr.io/runcodes-icmc/runcodes-judge` | `judge/` | `app-images.yml` |
+| `ghcr.io/runcodes-icmc/runcodes-judge` | `judge/` (built from the repository root) | `app-images.yml` |
 | `ghcr.io/runcodes-icmc/runcodes-monitor` | `monitor/` | `monitor.yml` (called by `runners.yml`) |
 | `ghcr.io/runcodes-icmc/runcodes-runner-<language>` | `runners/` | `runners.yml` |
 
@@ -137,6 +137,11 @@ The workflows run on `v*.*.*` tags and manual dispatch, publish `:latest` and
 version tags, and build for `linux/amd64`. The Ansible and image-based Compose
 deployments default to `:latest` and can pin any release tag. See
 [CI/CD & releases](../ci-cd.md).
+
+The backend and judge images are built from the repository **root**, not from
+their service directories: their builds need the shared `proto/` contract module
+in the Docker build context. The Dockerfiles remain `backend/Dockerfile` and
+`judge/Dockerfile`; the frontend and database contexts are unchanged.
 
 The workflows derive the namespace from the repository that runs them. The
 table shows the upstream `runcodes-icmc/runcodes` output; a fork publishes

@@ -14,7 +14,7 @@ https://<your-domain>/api/v1        # four-machine deployment
 ```
 
 The backend itself listens on `:8443` and is loopback-only in Compose. The judge
-has a separate internal API; see [Judge API](./judge.md).
+has a separate internal gRPC API; see [Judge API](./judge.md).
 
 ## Authentication
 
@@ -231,4 +231,4 @@ The detailed pages document request bodies, responses and edge cases:
 - [Classes & exercises](./classes.md)
 - [Submissions & events](./submissions.md)
 - [Administration](./admin.md)
-- [Judge API](./judge.md)
+- [Judge API](./judge.md) — internal gRPC contract between the backend and the judge

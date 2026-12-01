@@ -36,6 +36,7 @@ Pull requests are expected to keep the test suite green:
 | --- | --- |
 | Backend | `cd backend && gofmt -l . && go vet ./... && go test -race ./...` |
 | Judge | `cd judge && make test` (uses the Podman build tags) |
+| Contract module | `cd proto && gofmt -l . && go vet ./...` |
 | Frontend | `cd frontend && bun run format:check && bun run lint && bun run check-svg && bun test && bun run build` |
 | Monitor & harness | `./monitor/test/monitor.test.sh && ./runners/test/harness.test.sh` |
 | Database | apply the schema and assert the app role; CI does this |
@@ -131,6 +132,22 @@ make observability-smoke-test
 If you change a pinned image version, update `scripts/observability/validate.sh`
 and the dashboard/rules if semantic conventions changed. See
 [Local observability stack](./observability/local.md).
+
+## Backend and judge contract changes
+
+The backend ↔ judge RPCs and event messages are defined once, in
+`proto/judge/v1/judge.proto`. A change there is a contract change:
+
+1. edit the `.proto`;
+2. regenerate the checked-in Go bindings from the repository root with
+   `make proto` (or `cd proto && make generate`);
+3. commit the `.proto` change **and** the regenerated `judge.pb.go` and
+   `judge_grpc.pb.go` together;
+4. update [Judge API](./api/judge.md) and [Judge](./services/judge.md) when the
+   behaviour or field semantics change.
+
+The backend and judge both import the shared `proto/` module through a local
+`replace` directive; there is no per-service copy of the contract.
 
 ## Runner and judge contract changes
 

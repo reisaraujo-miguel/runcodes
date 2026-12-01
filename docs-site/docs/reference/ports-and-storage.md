@@ -16,7 +16,7 @@ Podman is the default engine; Docker Compose v2 works the same way.
 | `8080` | `FRONTEND_HTTP_PORT` | frontend / Caddy HTTP | `0.0.0.0` |
 | `8444` | `FRONTEND_HTTPS_PORT` | frontend / Caddy HTTPS | `0.0.0.0` |
 | `8443` | `BACKEND_PORT` | backend API | `127.0.0.1` |
-| `9000` | `JUDGE_PORT` | judge API | `127.0.0.1` |
+| `9000` | `JUDGE_PORT` | judge gRPC API + HTTP health probes | `127.0.0.1` |
 | `5432` | `DATABASE_PORT` | PostgreSQL | `127.0.0.1` |
 | `8333` | `SEAWEED_S3_PORT` | SeaweedFS S3 | `127.0.0.1` |
 | `8081` | `SMTP4DEV_WEB_PORT` | smtp4dev web UI | `127.0.0.1` |
@@ -41,7 +41,7 @@ network.
 | --- | --- | --- |
 | frontend (Caddy) | 80, 443 | browser |
 | backend | 8443 | Caddy, local API clients |
-| judge | 9000 | backend |
+| judge | 9000 | backend (gRPC), blackbox exporter and orchestrator (HTTP probes) |
 | database | 5432 | backend, judge |
 | redis | 6379 | backend |
 | seaweed | 8333 | backend, judge |
@@ -74,7 +74,7 @@ loopback ports.
 | data | 9100 | node-exporter | Prometheus |
 | data | 9187 | postgres-exporter | Prometheus |
 | data | 9121 | redis-exporter | Prometheus |
-| compute | 9000 | judge API | backend, blackbox |
+| compute | 9000 | judge gRPC API + HTTP health probes | backend (gRPC), blackbox (HTTP) |
 | compute | 9100 | node-exporter | Prometheus |
 | compute | 12345 | Alloy UI/metrics | Prometheus |
 | observability | 4317 | OTLP/gRPC | future/internal exporters |

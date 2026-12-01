@@ -310,8 +310,9 @@ health route for external Alertmanager. Use the proxy
 
 - `runcodes_judge_queue_depth` above zero with a rising
   `runcodes_judge_queue_oldest_age_seconds` means workers are not draining.
-- Check judge readiness (`curl -s localhost:9000/readyz`), Podman availability,
-  image pulls and judge logs. `RunCodesJudgeQueueStalled` fires after five
+- Check judge readiness (`curl -s localhost:9000/readyz`, the HTTP
+  infrastructure probe), Podman availability, image pulls and judge logs.
+  `RunCodesJudgeQueueStalled` fires after five
   minutes with a queued commit older than five minutes.
 - If the metric is missing, check the judge image, `OTEL_EXPORTER_OTLP_ENDPOINT`
   and the collector target.
@@ -363,7 +364,7 @@ unauthenticated services; only do it behind an authenticating proxy.
 This is not an observability failure. The backend's `/readyz` reports
 `judge: unavailable` without failing readiness. Check the judge and the rootless
 Podman socket. Traces for attempted submissions stop at the backend's outbound
-judge span when the judge is down.
+judge gRPC span when the judge is down.
 
 ## Testing alerts
 

@@ -152,7 +152,8 @@ features: []
         The API registers a <code>queued</code> commit, uploads the source to
         SeaweedFS and wakes the judge. The judge claims the commit with
         <code>FOR UPDATE SKIP LOCKED</code>, runs the matching language image
-        under rootless Podman, and streams results back over SSE.
+        under rootless Podman, and streams typed events to the backend over
+        gRPC. The backend re-renders them into the browser SSE stream.
       </p>
       <ul>
         <li>The judge writes only the claim — never results or artifacts.</li>
@@ -165,7 +166,7 @@ features: []
       <div class="rc-flow-row">
         <div class="rc-node">Browser<small>REST + SSE</small></div>
         <span class="rc-flow-arrow">→</span>
-        <div class="rc-node is-brand">Backend<small>persist + relay</small></div>
+        <div class="rc-node is-brand">Backend<small>persist + SSE relay</small></div>
       </div>
       <div class="rc-flow-row">
         <span class="rc-flow-arrow" style="opacity:0">→</span>
@@ -174,7 +175,7 @@ features: []
       </div>
       <div class="rc-flow-row">
         <span class="rc-flow-arrow" style="opacity:0">→</span>
-        <div class="rc-node is-brand">Judge<small>claim + execute</small></div>
+        <div class="rc-node is-brand">Judge<small>claim · gRPC events</small></div>
         <span class="rc-flow-arrow">→</span>
         <div class="rc-node">Runner<small>no network</small></div>
       </div>
