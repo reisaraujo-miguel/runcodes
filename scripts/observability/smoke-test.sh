@@ -281,8 +281,10 @@ pass "backend returned TraceId $TRACE_ID"
 # ---------------------------------------------------------------------------
 wait_prom_positive "backend HTTP metrics in Prometheus" \
   'sum(http_server_request_duration_seconds_count{service_name="runcodes-backend"})'
-wait_prom_positive "judge HTTP metrics in Prometheus" \
-  'sum(http_server_request_duration_seconds_count{service_name="runcodes-judge"})'
+# The judge serves gRPC, not HTTP application traffic, so its telemetry is
+# checked through the Go runtime metrics every service exports.
+wait_prom_positive "judge runtime metrics in Prometheus" \
+  'sum(go_memory_used_bytes{service_name="runcodes-judge"})'
 wait_prom_positive "OpenTelemetry Collector target is up" \
   'up{job="otel-collector"}'
 wait_prom_exists "judge queue depth metric" 'runcodes_judge_queue_depth'

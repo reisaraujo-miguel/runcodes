@@ -2446,14 +2446,14 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(http_server_request_duration_seconds_count, service_name)",
+        "definition": "label_values(go_memory_used_bytes, service_name)",
         "includeAll": true,
         "label": "Service",
         "multi": true,
         "name": "service",
         "options": [],
         "query": {
-          "query": "label_values(http_server_request_duration_seconds_count, service_name)",
+          "query": "label_values(go_memory_used_bytes, service_name)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 2,
