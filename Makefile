@@ -22,7 +22,7 @@ endif
 export CONTAINER_ENGINE
 OBS_COMPOSE = $(COMPOSE) -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.observability.build.yml
 
-.PHONY: help proto rootfs-smoke observability-init observability-up observability-down observability-status observability-logs observability-smoke-test observability-browser-smoke-test observability-submission-smoke-test observability-validate observability-destroy
+.PHONY: help proto rootfs-smoke db-grants observability-init observability-up observability-down observability-status observability-logs observability-smoke-test observability-browser-smoke-test observability-submission-smoke-test observability-validate observability-destroy
 
 help:
 	@echo "RunCodes developer targets:"
@@ -35,6 +35,7 @@ help:
 	@echo "  make observability-submission-smoke-test  authenticated submission + per-case span (needs SMOKE_ADMIN_PASSWORD)"
 	@echo "  make observability-validate    validate configs (compose, promtool, amtool, collector)"
 	@echo "  make observability-destroy     DESTRUCTIVE: remove observability volumes (prompts; FORCE=1 skips)"
+	@echo "  make db-grants                 re-apply the service-role grants to an existing database volume"
 	@echo "  make proto                     regenerate the gRPC bindings shared by backend and judge"
 	@echo "  make rootfs-smoke              compile/run a C case under the read-only runner rootfs (Podman host)"
 	@echo ""
@@ -81,3 +82,12 @@ observability-validate: observability-init
 # store volumes). Prompts unless FORCE=1 is set.
 observability-destroy:
 	FORCE=$(FORCE) ./scripts/observability/destroy.sh
+
+# The database image runs database/schema/05-app-role.sh only while initializing
+# an empty volume, so a volume created before a grant keeps its old ACLs. That is
+# what makes postgres-exporter log "permission denied for function pg_ls_waldir"
+# on every scrape and drop pg_wal_segments and pg_wal_size_bytes. The script is
+# idempotent: it re-applies the table/sequence grants and resets both role
+# passwords to the values in .env, so restart backend and judge if those changed.
+db-grants:
+	$(COMPOSE) exec -T database /docker-entrypoint-initdb.d/05-app-role.sh

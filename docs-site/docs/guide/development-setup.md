@@ -83,7 +83,10 @@ The database container initializes the schema, the seed data, the
 `runcodes_app` role and the `runcodes_judge` role on an empty volume. If you
 change `RUNCODES_DB_APP_PASSWORD` or `RUNCODES_DB_JUDGE_PASSWORD` after the volume
 exists, the roles keep the old passwords. Recreate the volume for a disposable
-database, or change the passwords with SQL.
+database, or apply the current roles with `make db-grants`, which re-runs the
+init script with both passwords taken from `.env` (restart `backend` and `judge`
+afterwards if they changed). The same command re-applies a grant added to
+`05-app-role.sh` after your volume was created.
 
 ## Run the backend
 
@@ -422,6 +425,23 @@ link opens the wrong origin.
 The CI check fails when `database/schema/02-schema.sql` and `database/migrations/`
 drift. Generate a migration, do not edit the live database. See
 [Database](../services/database.md#migrations).
+
+### postgres-exporter logs `permission denied for function pg_ls_waldir`
+
+`05-app-role.sh` grants `EXECUTE` on `pg_ls_waldir()` to `runcodes_app`, and the
+exporter's WAL collector reads it for the segment count and size. The database
+image runs the init scripts only while initializing an empty volume, so a volume
+created before that grant keeps the old ACL: the collector fails on every scrape
+and `pg_wal_segments` / `pg_wal_size_bytes` never appear. Re-apply the grants to
+the running container:
+
+```bash
+make db-grants
+```
+
+The script is idempotent and also resets both role passwords to `.env`, so
+restart `backend` and `judge` if they changed. The image-based stack has the same
+command as `./deploy.sh db-grants`.
 
 ### Port already in use
 
