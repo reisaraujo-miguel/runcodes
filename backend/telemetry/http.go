@@ -151,7 +151,8 @@ func newHTTPMetrics(meter metric.Meter) (*httpMetrics, error) {
 }
 
 // Transport wraps an outgoing HTTP transport with client spans so trace context
-// propagates to the judge and S3. A nil base means http.DefaultTransport.
+// propagates to S3. The judge uses gRPC and is instrumented by otelgrpc instead.
+// A nil base means http.DefaultTransport.
 //
 // It wraps unconditionally: package-level HTTP clients are constructed before
 // telemetry.Setup runs, and otelhttp is a cheap pass-through when no provider is

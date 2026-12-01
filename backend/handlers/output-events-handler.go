@@ -322,9 +322,9 @@ func sendOutputSnapshot(conn *websocket.Conn, snapshot OutputFilesSnapshot) erro
 	return websocket.Message.Send(conn, string(data))
 }
 
-// sseFrameState reads the artifact state from a formatted SSE frame. The judge
-// writes the payload on a single data line, so only that line is decoded (and
-// only the state field is kept).
+// sseFrameState reads the artifact state from a formatted SSE frame. The event
+// hub writes the payload on a single data line, so only that line is decoded
+// (and only the state field is kept).
 func sseFrameState(frame []byte) string {
 	const prefix = "data: "
 	for _, line := range bytes.Split(frame, []byte("\n")) {

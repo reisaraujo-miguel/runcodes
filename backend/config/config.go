@@ -28,7 +28,7 @@ const (
 	defaultS3Endpoint               = "http://seaweed:8333"
 	defaultS3Region                 = "sa-east-1"
 	defaultS3Prefix                 = "runcodes"
-	defaultJudgeURL                 = "http://judge:9000"
+	defaultJudgeAddr                = "judge:9000"
 	defaultStaleTimeout             = 35 * time.Minute
 	defaultMaxQueueDepth            = 100
 	defaultSMTPPort                 = "587"
@@ -171,7 +171,10 @@ func (s S3Config) OutputFilesBucket() string { return s.Bucket("outputfiles") }
 // JudgeConfig describes how to reach the judge and how long a claimed commit
 // may stay in flight before the reconciliation sweeper gives up on it.
 type JudgeConfig struct {
-	URL          string
+	// Addr is the judge's gRPC target: "host:port" by default, or any target the
+	// configured resolver understands ("dns:///judge:9000", say). The judge has
+	// no HTTP application API; only its health probes are HTTP.
+	Addr         string
 	Token        string
 	StaleTimeout time.Duration
 	// MaxQueueDepth bounds the number of submissions waiting for a judge
@@ -336,8 +339,7 @@ func Load() (*Config, error) {
 			BucketPrefix: prefix,
 		},
 		Judge: JudgeConfig{
-			// The base URL is concatenated with a path, so keep no trailing slash.
-			URL:           strings.TrimRight(env("RUNCODES_JUDGE_URL", defaultJudgeURL), "/"),
+			Addr:          judgeAddr(),
 			Token:         os.Getenv("RUNCODES_JUDGE_TOKEN"),
 			StaleTimeout:  staleTimeout,
 			MaxQueueDepth: maxQueueDepth,
@@ -432,14 +434,10 @@ func (c *Config) validate() error {
 		)
 	}
 
-	// http.NewRequest fails on anything else, but only once a submission is
+	// An empty target fails every judge RPC only once a submission is
 	// registered; catching it here points at the configuration instead.
-	judgeURL, err := url.Parse(c.Judge.URL)
-	if err != nil || (judgeURL.Scheme != "http" && judgeURL.Scheme != "https") ||
-		judgeURL.Host == "" {
-		return fmt.Errorf(
-			"RUNCODES_JUDGE_URL must be an absolute http(s) URL, got %q", c.Judge.URL,
-		)
+	if strings.TrimSpace(c.Judge.Addr) == "" {
+		return fmt.Errorf("RUNCODES_JUDGE_ADDR must not be empty")
 	}
 
 	if c.Judge.StaleTimeout <= 0 {
@@ -485,6 +483,17 @@ func (c *Config) LogInsecureTransportWarnings() {
 			"variable", "RUNCODES_DB_SSLMODE",
 		)
 	}
+
+	// The deprecated RUNCODES_JUDGE_URL is accepted as a gRPC target, but the
+	// transport is plaintext: never let an https:// value imply otherwise.
+	if os.Getenv("RUNCODES_JUDGE_ADDR") == "" {
+		legacy := strings.TrimSpace(os.Getenv("RUNCODES_JUDGE_URL"))
+		if strings.HasPrefix(strings.ToLower(legacy), "https://") {
+			slog.Warn("RUNCODES_JUDGE_URL uses https://, but the judge speaks plaintext gRPC; the scheme is stripped and the connection is not encrypted",
+				"variable", "RUNCODES_JUDGE_URL",
+			)
+		}
+	}
 }
 
 // checkPort validates that a value is a usable TCP port number.
@@ -497,6 +506,27 @@ func checkPort(name, value string) error {
 	}
 
 	return nil
+}
+
+/*
+judgeAddr resolves the judge's gRPC target.
+
+RUNCODES_JUDGE_ADDR is the documented variable. RUNCODES_JUDGE_URL is still
+accepted for deployments that have not renamed it yet; its http(s) scheme is
+stripped, because a gRPC target is "host:port", not a URL. A trailing slash is
+removed so an accidental path separator does not become part of the target.
+*/
+func judgeAddr() string {
+	raw := env("RUNCODES_JUDGE_ADDR", os.Getenv("RUNCODES_JUDGE_URL"))
+	if raw == "" {
+		raw = defaultJudgeAddr
+	}
+
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "http://")
+	raw = strings.TrimPrefix(raw, "https://")
+
+	return strings.TrimRight(raw, "/")
 }
 
 // env returns the value of the environment variable named by the key, or def
