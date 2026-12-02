@@ -41,6 +41,13 @@
   loop: "{{ rc_firewall_http_ports }}"
   when: inventory_hostname in groups['edge']
 
+- name: Allow public HTTP/3 over QUIC on the edge node only
+  community.general.ufw:
+    rule: allow
+    port: "{{ rc_firewall_http3_udp_port }}"
+    proto: udp
+  when: inventory_hostname in groups['edge']
+
 - name: Set the default incoming policy to deny
   community.general.ufw:
     default: deny

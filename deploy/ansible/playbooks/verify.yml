@@ -73,6 +73,45 @@
       delay: 3
       when: runcodes_verify_public_url | bool or item.name != 'frontend'
 
+    # Caddy advertises HTTP/3 with Alt-Svc on HTTP/1.1 and HTTP/2 responses.
+    # This checks that the edge serves TLS and that the frontend image ships
+    # with h3 enabled. It asserts the advertisement, not the QUIC path: a
+    # blocked 443/udp still advertises h3, so a failure here means the header
+    # is missing, not that UDP is blocked. The request is separate from the
+    # health-check loop above so the assertion does not depend on that loop's
+    # skip and retry semantics. A fronting proxy owns TLS when RUNCODES_DOMAIN
+    # is ":80", so the check is skipped there.
+    - name: Read the public origin response headers
+      ansible.builtin.uri:
+        url: "{{ runcodes_public_url }}/"
+        status_code: 200
+        validate_certs: "{{ runcodes_verify_tls }}"
+      register: rc_verify_public_headers
+      until: rc_verify_public_headers.status == 200
+      retries: 5
+      delay: 2
+      when:
+        - runcodes_verify_public_url | bool
+        - runcodes_public_url is match('^https://')
+        - runcodes_domain != ':80'
+
+    - name: The public origin must advertise HTTP/3 (UDP reachability is not verified)
+      ansible.builtin.assert:
+        that:
+          - (rc_verify_public_headers.alt_svc | default('')) is search('h3=')
+        fail_msg: >-
+          {{ runcodes_public_url }} does not advertise HTTP/3 (Alt-Svc:
+          {{ rc_verify_public_headers.alt_svc | default('missing') }}).
+          Check that RUNCODES_DOMAIN is a hostname so Caddy serves TLS, and
+          that the frontend image is the current release. This check only
+          proves the header is served; confirm the QUIC path from outside the
+          host with `curl --http3-only` and allow 443/udp at the provider
+          firewall.
+      when:
+        - runcodes_verify_public_url | bool
+        - runcodes_public_url is match('^https://')
+        - runcodes_domain != ':80'
+
     - name: Read Prometheus active targets
       ansible.builtin.uri:
         url: "http://{{ obs_ip }}:9090/api/v1/targets?state=active"

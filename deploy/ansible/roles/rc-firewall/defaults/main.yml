@@ -1,8 +1,11 @@
 ---
 rc_firewall_ssh_port: 22
 rc_firewall_http_ports: [80, 443]
+# HTTP/3 is QUIC over UDP on the HTTPS port. Caddy opens the UDP socket only
+# when it serves TLS, so 443 is the only public UDP port to allow.
+rc_firewall_http3_udp_port: 443
 # The container engine writes its own iptables/netavark rules. UFW cannot
 # police published container ports, which is why every private service binds to
-# private_ip and the only public container ports are Caddy's 80/443. This role
-# is a second layer for SSH and host-level services.
+# private_ip and the only public container ports are Caddy's 80/443 (TCP) and
+# 443/udp (HTTP/3). This role is a second layer for SSH and host-level services.
 rc_firewall_manage_forward_policy: true

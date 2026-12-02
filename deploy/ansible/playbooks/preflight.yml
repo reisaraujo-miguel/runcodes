@@ -292,8 +292,9 @@
       ansible.builtin.debug:
         msg: >-
           UFW is disabled. Keep the provider firewall restricted to the four
-          node addresses for every port except 80/443 on the edge, or enable
-          runcodes_firewall_enabled with the correct SSH sources.
+          node addresses for every port except 80/tcp, 443/tcp and 443/udp on
+          the edge, or enable runcodes_firewall_enabled with the correct SSH
+          sources.
       when: not (runcodes_firewall_enabled | bool)
 
     - name: Note the runner image pre-pull

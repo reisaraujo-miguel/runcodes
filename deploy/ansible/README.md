@@ -21,7 +21,8 @@ with **rootless Podman**.
 | `observability` | `203.0.113.13` | Collector, Prometheus, Alertmanager, Loki, Tempo, Pyroscope, Grafana |
 
 The addresses are RFC 5737 examples. The deployment treats them as the
-private/management network; only 80/443 on the edge should be public.
+private/management network; only 80/tcp, 443/tcp and 443/udp on the edge should
+be public.
 
 Each stack runs as a **user** systemd unit (`runcodes-edge`, `runcodes-data`,
 `runcodes-compute`, `runcodes-observability`). `setup.yml` enables systemd
