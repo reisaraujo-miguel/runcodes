@@ -52,13 +52,14 @@ RUN CGO_ENABLED=0 xcaddy build v2.11.9 \
 # shell and setcap still exist. The official builder image installs libcap and
 # normally has xcaddy set the capability on its output; apply it explicitly so
 # a change in that default cannot silently leave the non-root Caddy unable to
-# bind 80/443.
+# bind 80/443 (TCP) and 443/udp (HTTP/3).
 RUN setcap cap_net_bind_service=+ep /usr/bin/caddy && \
     getcap /usr/bin/caddy | grep -q cap_net_bind_service
 
 # The capability is an extended attribute, and a builder that does not preserve
 # it across COPY --from would silently publish an image whose non-root Caddy
-# cannot bind 80/443. Copy the binary into a fresh stage and check it there.
+# cannot bind 80/443 or 443/udp. Copy the binary into a fresh stage and check it
+# there.
 # BuildKit and Buildah preserve the attribute; the legacy Docker builder does
 # not.
 FROM caddy-builder AS caddy-runtime
@@ -113,6 +114,9 @@ ENV CADDY_VERSION=v2.11.9 \
 
 EXPOSE 80
 EXPOSE 443
+# HTTP/3 is QUIC over UDP, on the same port as HTTPS. Deployments must publish
+# this port for browsers to use it; see the Compose files and deploy/ansible.
+EXPOSE 443/udp
 EXPOSE 2019
 
 ENTRYPOINT ["/usr/bin/caddy"]

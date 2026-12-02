@@ -3,6 +3,20 @@
 # The site address comes from RUNCODES_DOMAIN:
 #   :80          -> local HTTP (default)
 #   example.com  -> automatic HTTPS (Caddy obtains certificates on :443)
+#
+# HTTP/3 (QUIC over UDP) is enabled for the HTTPS listener. Caddy's default
+# protocol set for TLS servers already includes h3; the block below states it
+# explicitly so the intent survives a change to that default. The switch that
+# actually turns HTTP/3 on in a deployment is publishing the matching UDP
+# port (443 inside the container, mapped to FRONTEND_HTTPS_PORT): without it
+# browsers fall back to HTTP/2. QUIC requires TLS, so the ":80" default cannot
+# serve HTTP/3; the scoped block leaves the HTTP listener at Caddy's defaults.
+{
+	servers :443 {
+		protocols h1 h2 h3
+	}
+}
+
 {$RUNCODES_DOMAIN::80} {
 	route {
 		# Browser hardening. The SPA needs inline styles and the theme bootstrap
