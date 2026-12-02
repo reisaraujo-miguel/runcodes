@@ -32,7 +32,7 @@ The observability stack is a **separate opt-in overlay**; see
 
 | Service | Image / build | Published ports | Volumes |
 | --- | --- | --- | --- |
-| `frontend` | `frontend/` (Caddy + SPA) | `8080:80`, `8444:443` | `caddy_data`, `caddy_config` |
+| `frontend` | `frontend/` (Caddy + SPA) | `8080:80`, `8444:443`, `8444:443/udp` | `caddy_data`, `caddy_config` |
 | `backend` | `backend/` (Go) | `127.0.0.1:8443` | — |
 | `judge` | `judge/` (Go + Podman client) | `127.0.0.1:9000` | `./exec`, Podman socket |
 | `judge-exec-init` | `alpine` | — | `./exec` |
@@ -118,7 +118,7 @@ Optional and commonly set:
 | `RUNCODES_SMTP_HOST` / `_PORT` | Compose sets `smtp4dev:25` | real relay; bare hostname, STARTTLS on `587` |
 | `RUNCODES_SMTP_USERNAME` / `_PASSWORD` | empty | relay credentials |
 | `RUNCODES_DOMAIN` | `:80` | Caddy site: hostname enables automatic HTTPS |
-| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | `8080` / `8444` | frontend host ports |
+| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | `8080` / `8444` | frontend host ports (HTTP/3 reuses the HTTPS port on UDP) |
 | `BACKEND_PORT` / `JUDGE_PORT` | `8443` / `9000` | loopback host ports |
 | `DATABASE_PORT` / `SEAWEED_S3_PORT` | `5432` / `8333` | loopback host ports |
 | `SMTP4DEV_WEB_PORT` / `SMTP4DEV_SMTP_PORT` | `8081` / `1025` | loopback host ports |
@@ -170,7 +170,8 @@ Then sign up a normal account and open the verification link in smtp4dev at
 
 ## TLS and a real hostname
 
-Set a hostname and publish ports 80/443:
+Set a hostname and publish ports 80/443 (TCP, plus UDP on the HTTPS port for
+HTTP/3):
 
 ```bash
 export RUNCODES_DOMAIN=runcodes.example.com
@@ -187,7 +188,10 @@ On a rootless Podman host, publishing below 1024 also needs
 sysctl, its trade-offs and the proxy alternative.
 
 Caddy obtains and renews a certificate into the `caddy_data` volume. DNS must
-point at the host and ports 80/443 must be reachable (ACME HTTP-01 uses 80).
+point at the host and TCP 80/443 must be reachable (ACME HTTP-01 uses 80).
+The HTTPS mapping is published on TCP and UDP; the UDP socket serves HTTP/3.
+See [Image-based Compose § HTTP/3](./image-compose.md#http-3) for the firewall
+rule, the verification commands and the non-`443` host-port caveat.
 
 For an HTTP-only lab, keep `RUNCODES_DOMAIN=:80` and set `DEBUG_MODE=true` on the
 backend so the session cookie is not marked `Secure`. Never do that behind HTTPS.

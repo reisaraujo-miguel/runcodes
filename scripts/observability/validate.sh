@@ -134,17 +134,32 @@ assert_volume_locations() {
   done
 }
 
+# The frontend serves HTTP/3 over QUIC, which needs its HTTPS host port
+# published on UDP as well as TCP. `compose config` renders the mapping as the
+# long syntax (`protocol: udp`) or, depending on the provider, as `443/udp`;
+# accept either. The frontend mapping is the only UDP port in these stacks, so
+# a dropped `/udp` has no other way to match.
+assert_http3_publish() {
+  local rendered="$1" stack="$2"
+  grep -Eq 'protocol: *"?udp"?|443/udp' <<<"$rendered" ||
+    fail "$stack does not publish the frontend HTTPS port over UDP (HTTP/3)"
+}
+
 info "resolving the volume-location overrides for the source-build stack"
 rendered_source_build="$(env "${validation_volume_env[@]}" "${COMPOSE[@]}" config)" ||
   fail "source-build compose config failed with volume locations set"
 assert_volume_locations "$rendered_source_build" "source-build compose"
 pass "source-build compose uses every configured volume location"
+assert_http3_publish "$rendered_source_build" "source-build compose"
+pass "source-build compose publishes the frontend HTTPS port over UDP"
 
 info "resolving the volume-location overrides for the image-based stack"
 rendered_image="$(env "${validation_volume_env[@]}" "${image_env[@]}" "${image_compose[@]}" config)" ||
   fail "image-based compose config failed with volume locations set"
 assert_volume_locations "$rendered_image" "image-based compose"
 pass "image-based compose uses every configured volume location"
+assert_http3_publish "$rendered_image" "image-based compose"
+pass "image-based compose publishes the frontend HTTPS port over UDP"
 
 "$CONTAINER_ENGINE" info >/dev/null 2>&1 || fail "container engine is not reachable; set SKIP_DOCKER=1 to skip container-based checks"
 

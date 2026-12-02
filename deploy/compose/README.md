@@ -28,9 +28,9 @@ SIGTERMs every rootless container. The stack then exits `0`/`143` with no OOM an
 no application error, about ten seconds after logout — see
 [Surviving logout and reboot](#surviving-logout-and-reboot).
 
-`.env.example` publishes the frontend on 80/443 for a public hostname. Rootless
-Podman cannot bind those ports until the host allows it, and Caddy needs DNS and
-inbound 80/443 to issue the certificate. See
+`.env.example` publishes the frontend on 80/443 over TCP and 443/udp for
+HTTP/3. Rootless Podman cannot bind those ports until the host allows it, and
+Caddy needs DNS and inbound TCP 80/443 to issue the certificate. See
 [Public hostname and TLS](https://reisaraujo-miguel.github.io/runcodes/deployment/image-compose.html#public-hostname-and-tls).
 
 The script pulls the images, creates the host execution directory, checks the

@@ -1,0 +1,25 @@
+---
+# Render the edge Caddyfile so CI can validate the exact template the edge host
+# receives. `ansible-playbook --syntax-check` never renders Jinja, so a typo in
+# the template would otherwise surface only during a real deployment.
+#
+#   cp inventories/hosts.yml.example /tmp/runcodes-hosts.yml
+#   ansible-playbook -i /tmp/runcodes-hosts.yml playbooks/render-caddyfile.yml
+#
+# The copy matters: Ansible's YAML inventory plugin only loads *.yml, *.yaml and
+# *.json, so pointing -i at hosts.yml.example leaves the groups undefined.
+# Nothing connects to the hosts: the play targets localhost, and the template
+# reads the observability collector address from hostvars, which the inventory
+# supplies. The rendered file is meant to be passed to `caddy validate`.
+- name: Render the edge Caddyfile for validation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    caddyfile_out: /tmp/runcodes-edge-Caddyfile
+  tasks:
+    - name: Render the Caddyfile
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/rc-edge/templates/Caddyfile.j2"
+        dest: "{{ caddyfile_out }}"
+        mode: "0644"

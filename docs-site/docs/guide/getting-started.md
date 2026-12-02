@@ -228,7 +228,8 @@ judge:
 
 ### Port already in use
 
-The frontend publishes `8080` and `8444`, the backend `127.0.0.1:8443`, the judge
+The frontend publishes `8080` and `8444` (plus `8444/udp`, which carries HTTP/3
+only when the stack serves TLS), the backend `127.0.0.1:8443`, the judge
 `127.0.0.1:9000`, SeaweedFS `127.0.0.1:8333`, smtp4dev `127.0.0.1:8081` and
 `127.0.0.1:1025`, and PostgreSQL `127.0.0.1:5432`. Every one of them is
 overridable: `FRONTEND_HTTP_PORT`, `FRONTEND_HTTPS_PORT`, `BACKEND_PORT`,

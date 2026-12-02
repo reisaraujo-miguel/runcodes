@@ -11,8 +11,12 @@ services:
     ports:
       - "80:80"
       - "443:443"
-    # Rootless Caddy must be allowed to bind 80/443 inside its own network
-    # namespace. The host sets the same sysctl for rootlessport.
+      # HTTP/3 over QUIC. Caddy advertises h3 on this same host port, and the
+      # firewall role allows UDP 443 on the edge.
+      - "443:443/udp"
+    # Rootless Caddy must be allowed to bind 80/443 and the HTTP/3 UDP socket
+    # inside its own network namespace. The host sets the same sysctl for
+    # rootlessport.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 80
     environment:

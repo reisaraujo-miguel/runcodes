@@ -9,7 +9,7 @@
 services:
   # Caddy: serves the SPA and reverse-proxies /api/* to the backend, so the API
   # is same-origin (no CORS, no build-time API URL). Point RUNCODES_DOMAIN at a
-  # hostname and publish 80/443 for automatic HTTPS.
+  # hostname and publish 80/443 (and 443/udp for HTTP/3) for automatic HTTPS.
   frontend:
     build:
       context: ./frontend/
@@ -28,6 +28,11 @@ services:
       # publishes on loopback.
       - "${FRONTEND_HTTP_PORT:-8080}:80"
       - "${FRONTEND_HTTPS_PORT:-8444}:443"
+      # HTTP/3 (QUIC). Caddy advertises the HTTPS listener's port in Alt-Svc,
+      # so browsers use QUIC only when this host port is also 443; the public
+      # deployment profile sets FRONTEND_HTTPS_PORT=443. On 8444 the port stays
+      # open and clients fall back to HTTP/2.
+      - "${FRONTEND_HTTPS_PORT:-8444}:443/udp"
     environment:
       TZ: "America/Sao_Paulo"
       # ":80" for local HTTP; a hostname (e.g. example.com) enables automatic HTTPS.

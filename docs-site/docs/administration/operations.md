@@ -327,8 +327,8 @@ leave the other.
 
 - Only Caddy is public. Keep the backend, judge, database, object store,
   exporters and Grafana on private or loopback addresses.
-- Keep the firewall rules from the deployment: SSH from known addresses, 80/443
-  on the edge, private peers only for the rest.
+- Keep the firewall rules from the deployment: SSH from known addresses,
+  80/443 TCP and 443/udp on the edge, private peers only for the rest.
 - Keep TLS renewal working. A Caddy hostname renews automatically; check the
   logs after DNS or firewall changes.
 - Scan images and the repository with Trivy as the CI workflows do.

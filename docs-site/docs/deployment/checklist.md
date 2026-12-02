@@ -24,12 +24,16 @@ applies, and record the exceptions.
 - [ ] Provision the hosts with the CPU, memory and disk in
       [Security & scaling](./security.md#capacity-starting-points).
 - [ ] Point the public DNS name at the edge host.
-- [ ] Allow inbound 80 and 443 on the edge only.
+- [ ] Allow inbound 80/tcp, 443/tcp and 443/udp on the edge only.
 - [ ] On a rootless Podman host, allow the deployment user to bind 80/443
       (`net.ipv4.ip_unprivileged_port_start=80`), or front the stack with a
       proxy on loopback ports.
 - [ ] Confirm `https://<public name>/` serves a valid certificate and that
       `http://` redirects to it.
+- [ ] Confirm the origin advertises HTTP/3 (`curl -sI https://<public name>/`
+      shows `alt-svc: h3=":443"`) and, from outside the host,
+      `curl --http3-only` reports HTTP/3. See
+      [Image-based Compose § HTTP/3](./image-compose.md#http-3).
 - [ ] Confirm sign-in works over the public origin; the session cookie is
       `Secure` and is not sent over plain HTTP.
 - [ ] Restrict SSH to known addresses.

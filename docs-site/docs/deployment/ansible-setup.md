@@ -44,8 +44,8 @@ fails the deploy if the host does not report `Linger=yes`.
   compute, 4 vCPU/8–16 GB and 200–400 GB SSD for observability.
 
 If the hosts already run services on the same ports, stop them or reimage the
-hosts. The deployment binds 80/443, 5432, 6379 and 8333 and uses fixed container
-names (`runcodes-*`).
+hosts. The deployment binds 80/443 (the HTTPS port also on UDP for HTTP/3), 5432,
+6379 and 8333 and uses fixed container names (`runcodes-*`).
 
 ### Controller
 
@@ -65,7 +65,7 @@ Set these rules in the cloud/provider firewall, not only in UFW:
 | Source | Destination | Ports |
 | --- | --- | --- |
 | Operator/VPN ranges | all four hosts | 22/tcp |
-| Anywhere | edge public IP | 80/tcp, 443/tcp |
+| Anywhere | edge public IP | 80/tcp, 443/tcp, 443/udp |
 | The four node addresses | all four hosts | all traffic among the four peers |
 
 Do **not** expose PostgreSQL, Redis, SeaweedFS, the judge, Prometheus, Grafana,
@@ -273,7 +273,8 @@ ansible-playbook playbooks/verify.yml --ask-vault-pass
 1. Create an `A`/`AAAA` record for `config_runcodes_domain` pointing at the edge
    `public_ip`.
 2. Set `config_runcodes_public_url` to `https://<domain>`.
-3. Allow 80/443 to the edge (ACME HTTP-01 needs 80).
+3. Allow 80/443 to the edge (ACME HTTP-01 needs 80) and 443/udp for HTTP/3
+   (QUIC).
 4. Run the edge stage. Caddy stores certificates in the
    `runcodes-edge_caddy_data` volume.
 
@@ -374,8 +375,8 @@ and hashes the password with bcrypt cost 12.
 ## 8. First deployment checklist
 
 1. **DNS** resolves `config_runcodes_domain` to the edge public address.
-2. **Provider firewall** allows 22 from operators, 80/443 to the edge, and only
-   the four peers to the private ports.
+2. **Provider firewall** allows 22 from operators, 80/tcp and 443/tcp plus
+   443/udp to the edge, and only the four peers to the private ports.
 3. **Secrets** are random, contain no `$`, and the vault is encrypted.
 4. **Images** exist for `config_runcodes_image_tag` and the runner tag; GHCR
    packages are public or the read token is valid.
@@ -396,8 +397,9 @@ and hashes the password with bcrypt cost 12.
 - Each unit runs `podman-compose up -d --force-recreate` and stops with
   `podman-compose stop`. It is enabled under `default.target`; linger starts it
   at boot.
-- Rootless Podman publishes Caddy's 80/443 through `rootlessport`;
-  `net.ipv4.ip_unprivileged_port_start=80` lets the user bind them.
+- Rootless Podman publishes Caddy's 80/443 and the HTTP/3 UDP socket through
+  `rootlessport`; `net.ipv4.ip_unprivileged_port_start=80` lets the user bind
+  them.
 - `--force-recreate` is deliberate: Podman Compose does not diff container
   configuration like Docker Compose, so the unit recreates containers to apply
   image, `.env` and mounted-config changes. A deployment is a maintenance-window
