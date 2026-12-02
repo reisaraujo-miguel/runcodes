@@ -62,3 +62,27 @@ jobs:
             ansible-playbook --syntax-check -i inventories/hosts.yml.example "$playbook"
             echo "::endgroup::"
           done
+
+      # The edge Caddyfile is Jinja, which --syntax-check never renders. Render
+      # it with the example inventory and run the real Caddyfile adapter, so a
+      # broken edge config fails here instead of on a host. The inventory is
+      # copied to a .yml path because Ansible only auto-loads *.yml/*.yaml/*.json.
+      - name: Render the edge Caddyfile
+        working-directory: deploy/ansible
+        run: |
+          set -eu
+          cp inventories/hosts.yml.example /tmp/runcodes-hosts.yml
+          ansible-playbook -i /tmp/runcodes-hosts.yml \
+            playbooks/render-caddyfile.yml \
+            -e caddyfile_out=/tmp/runcodes-edge-Caddyfile
+
+      - name: Validate the rendered edge Caddyfile
+        # Same invocation the observability workflow uses for the frontend
+        # Caddyfile; the site address does not affect whether the template is
+        # valid, and ":80" keeps the check off the ACME path.
+        run: |
+          docker run --rm \
+            -e RUNCODES_DOMAIN=:80 \
+            -v /tmp/runcodes-edge-Caddyfile:/etc/caddy/Caddyfile:ro \
+            caddy:2.11.7-alpine \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
