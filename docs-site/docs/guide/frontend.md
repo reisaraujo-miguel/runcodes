@@ -208,6 +208,8 @@ The Dockerfile builds the SPA with Bun/Vite and serves it with Caddy. Caddy:
 - serves the static bundle and falls back to `index.html` for client-side routes;
 - proxies `/api/*` to `BACKEND_UPSTREAM` (`http://backend:8443`);
 - optionally enables automatic HTTPS when `RUNCODES_DOMAIN` is a hostname;
+- serves HTTP/3 (QUIC over UDP) on the HTTPS port when TLS is enabled, and
+  advertises it with `Alt-Svc`; the deployment must publish the UDP port;
 - proxies `/otel/v1/traces` to the collector in the four-machine deployment.
 
 The image contains no deployment-specific API URL. The same image works for
@@ -217,7 +219,8 @@ The runtime stage is `scratch`: it carries the Caddy binary, the built SPA, the
 CA bundle, the Caddyfile and the writable `/data`, `/config` and `/tmp`
 directories, but no shell, package manager or libc. Use the Caddy logs and
 host-side inspection instead of a shell session in the container. Caddy runs as
-a non-root user and binds 80/443 through `CAP_NET_BIND_SERVICE` on the binary.
+a non-root user and binds 80/443 (and the HTTP/3 UDP socket) through
+`CAP_NET_BIND_SERVICE` on the binary.
 
 ## Repository layout
 

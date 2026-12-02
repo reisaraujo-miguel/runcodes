@@ -15,6 +15,7 @@ Podman is the default engine; Docker Compose v2 works the same way.
 | --- | --- | --- | --- |
 | `8080` | `FRONTEND_HTTP_PORT` | frontend / Caddy HTTP | `0.0.0.0` |
 | `8444` | `FRONTEND_HTTPS_PORT` | frontend / Caddy HTTPS | `0.0.0.0` |
+| `8444/udp` | `FRONTEND_HTTPS_PORT` | frontend / Caddy HTTP/3 (QUIC) | `0.0.0.0` |
 | `8443` | `BACKEND_PORT` | backend API | `127.0.0.1` |
 | `9000` | `JUDGE_PORT` | judge gRPC API + HTTP health probes | `127.0.0.1` |
 | `5432` | `DATABASE_PORT` | PostgreSQL | `127.0.0.1` |
@@ -32,6 +33,12 @@ Every port can be changed with its variable (set it in `.env`) to run this stack
 next to another one on the same machine. Only the frontend is published on every
 interface.
 
+The HTTPS port is published on TCP and UDP. The UDP socket carries HTTP/3, and
+Caddy advertises its own HTTPS listener port in `Alt-Svc`, so browsers use QUIC
+only when the public host port is `443` (the deployment template sets that).
+With the Compose fallback `8444` the socket is open, but clients fall back to
+HTTP/2. HTTP/3 needs TLS, so it stays inactive while `RUNCODES_DOMAIN` is `:80`.
+
 Redis is not published; the backend reaches it as `redis:6379` on the Compose
 network.
 
@@ -39,7 +46,7 @@ network.
 
 | Service | Port | Consumers |
 | --- | --- | --- |
-| frontend (Caddy) | 80, 443 | browser |
+| frontend (Caddy) | 80, 443, 443/udp | browser |
 | backend | 8443 | Caddy, local API clients |
 | judge | 9000 | backend (gRPC), blackbox exporter and orchestrator (HTTP probes) |
 | database | 5432 | backend, judge |
@@ -60,6 +67,7 @@ loopback ports.
 | edge | 22/tcp | SSH (restrict to operators/VPN) |
 | edge | 80/tcp | Caddy: ACME HTTP challenge and redirect |
 | edge | 443/tcp | Caddy: SPA, `/api/*`, `/otel/v1/traces` |
+| edge | 443/udp | Caddy: HTTP/3 (QUIC) |
 
 ### Private (bound to `private_ip`)
 

@@ -103,9 +103,10 @@ Then open <http://localhost:3000> (Grafana), <http://localhost:9090>
 
 If `config_runcodes_firewall_enabled: true`, UFW allows SSH from the configured
 CIDRs, all traffic from the private peers, the Podman container networks, and
-80/443 only on the edge. It does **not** inspect container-published ports; the
-node-address bindings and provider firewall are the real boundary. Test SSH from
-a second session before closing the current one.
+80/443 plus 443/udp only on the edge. It does **not** inspect
+container-published ports; the node-address bindings and provider firewall are
+the real boundary. Test SSH from a second session before closing the current
+one.
 
 Setting the flag back to `false` skips the role; it does not disable an already
 enabled UFW. Run `ufw disable` deliberately to roll it back.
@@ -410,7 +411,7 @@ stat -c '%F' /run/user/1000/podman/podman.sock   # must print "socket"
 ### Caddy does not get a certificate / 502 from the edge
 
 - DNS must resolve the domain to the edge public address.
-- Ports 80 and 443 must reach the edge.
+- Ports 80/tcp, 443/tcp and 443/udp must reach the edge.
 - `config_runcodes_domain` and `config_runcodes_public_url` must match.
 - Check `podman-compose -p runcodes-edge -f compose.yml logs frontend`.
 - A 502 on `/api/*` is usually the backend, not Caddy.

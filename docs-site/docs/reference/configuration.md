@@ -322,7 +322,7 @@ Compose (default) and Docker Compose v2.
 | `RUNCODES_SMTP_FROM` | | backend | sender |
 | `RUNCODES_SMTP_USERNAME` / `_PASSWORD` | | backend | relay credentials |
 | `RUNCODES_LEGACY_PASSWORD_SALT` | | backend | legacy hashes |
-| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | | frontend | host ports (8080/8444) |
+| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | | frontend | host ports (8080/8444); HTTPS is also published on UDP for HTTP/3 |
 | `BACKEND_PORT` / `JUDGE_PORT` | | backend, judge | loopback host ports (8443/9000) |
 | `DATABASE_PORT` / `SEAWEED_S3_PORT` | | database, seaweed | loopback host ports (5432/8333) |
 | `SMTP4DEV_WEB_PORT` / `SMTP4DEV_SMTP_PORT` | | smtp4dev | loopback host ports (8081/1025) |
@@ -348,7 +348,8 @@ stack runs on Podman Compose by default and on Docker Compose v2 when selected.
 The `Default` column lists the Compose file's inline fallbacks.
 `deploy/compose/.env.example` is a public-deployment profile on top of them: a
 placeholder hostname in `RUNCODES_DOMAIN`, an `https://` `RUNCODES_PUBLIC_URL`,
-and frontend host ports `80`/`443`. Ports below 1024 need
+and frontend host ports `80`/`443` on TCP and UDP (`443/udp` is HTTP/3, which
+uses the same number as `FRONTEND_HTTPS_PORT`). Ports below 1024 need
 `net.ipv4.ip_unprivileged_port_start=80` on a rootless Podman host; see
 [Image-based Compose § Public hostname and TLS](../deployment/image-compose.md#public-hostname-and-tls).
 
@@ -366,7 +367,7 @@ and frontend host ports `80`/`443`. Ports below 1024 need
 | `PODMAN_SOCKET` | `/run/user/<uid>/podman/podman.sock` | rootless Podman API socket |
 | `RUNCODES_DOMAIN` | `:80` | Caddy site address; a hostname enables HTTPS |
 | `RUNCODES_PUBLIC_URL` | `http://localhost:8080` | browser origin used in mailed links |
-| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | `8080` / `8444` | frontend host ports |
+| `FRONTEND_HTTP_PORT` / `FRONTEND_HTTPS_PORT` | `8080` / `8444` | frontend host ports; the HTTPS port is also published on UDP for HTTP/3 |
 | `BACKEND_PORT` / `JUDGE_PORT` | `8443` / `9000` | loopback host ports |
 | `DATABASE_PORT` / `SEAWEED_S3_PORT` | `5432` / `8333` | loopback host ports |
 | `SMTP4DEV_WEB_PORT` / `SMTP4DEV_SMTP_PORT` | `8081` / `1025` | loopback host ports |

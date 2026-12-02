@@ -159,7 +159,8 @@ the owner role.
 
 ## Security boundaries
 
-- **Public surface:** Caddy on 80/443. Everything else is private or loopback.
+- **Public surface:** Caddy on 80/443, with HTTP/3 on 443/udp. Everything else is
+  private or loopback.
 - **Trust boundary for untrusted code:** the runner container. The judge builds
   a Podman spec with cgroup limits, its own PID/UTS/IPC namespaces, **no network
   namespace**, `no-new-privileges`, and a single bind mount for the workspace.

@@ -42,8 +42,9 @@ the HTTP `/healthz` and `/readyz` infrastructure probes.
 - Rootless Podman on the host, with its API socket. The judge needs the socket
   even when Compose runs on Docker.
 - A public hostname whose DNS resolves to the host, with inbound TCP 80/443
-  open, when the frontend is published on those ports. A rootless Podman host
-  must also allow the deployment user to bind them; see
+  open, when the frontend is published on those ports. UDP 443 must be open as
+  well if clients should use HTTP/3. A rootless Podman host must also allow the
+  deployment user to bind them; see
   [Public hostname and TLS](#public-hostname-and-tls).
 - A host directory for the judge workspaces, shared with the Podman service.
 - Network access to the configured registry. `podman login ghcr.io`
@@ -305,7 +306,8 @@ correctly enabled unit comes back on its own; check with
 
 The stack publishes only the frontend, so Caddy is the public entry point and
 owns the certificate. A public deployment needs three things: a hostname, host
-ports 80/443, and permission for the rootless Podman user to bind those ports.
+ports 80/443 on TCP plus 443/udp (HTTP/3), and permission for the rootless
+Podman user to bind those ports.
 
 ### Set the origin
 
@@ -378,6 +380,28 @@ Then open the origin and sign in. The session cookie is created with `Secure`,
 so it is only sent over HTTPS: a plain-HTTP origin cannot hold a login. Port 80
 alone is not enough for a real deployment.
 
+### HTTP/3
+
+Caddy serves the site over HTTP/3 (QUIC) whenever it serves TLS. QUIC uses UDP
+on the same port as HTTPS, and the Compose file publishes that socket
+(`FRONTEND_HTTPS_PORT/udp`, `443/udp` in the template). Allow `443/udp` at the
+provider firewall too: UFW does not filter container-published ports, so the
+provider rules are the boundary (see [Security & scaling](./security.md)).
+
+Verify from outside the host with a curl built with HTTP/3:
+
+```bash
+curl -sI https://runcodes.example.com | grep -i alt-svc
+# alt-svc: h3=":443"; ma=2592000
+curl --http3-only -o /dev/null -w '%{http_version}\n' https://runcodes.example.com/
+# 3
+```
+
+An `http_version` of `2` means the client fell back to HTTP/2 over TCP. The usual
+causes are a blocked `443/udp` or a non-`443` `FRONTEND_HTTPS_PORT`: `Alt-Svc`
+advertises the port Caddy listens on, so a host mapping such as `8444` is not
+reachable over QUIC from the browser's point of view.
+
 ### Plain HTTP without TLS
 
 `RUNCODES_DOMAIN=:80` makes Caddy serve any host on port 80 with no
@@ -393,15 +417,19 @@ If another service already owns 80/443, or host policy forbids the sysctl,
 publish the frontend on loopback and terminate TLS at the proxy:
 
 - set `RUNCODES_DOMAIN=:80` and `FRONTEND_HTTP_PORT=8080` in `.env`;
-- replace the two frontend `ports:` entries in `deploy/compose/docker-compose.yml`
-  with `127.0.0.1:${FRONTEND_HTTP_PORT:-8080}:80` (`FRONTEND_HTTPS_PORT` is then
-  unused);
+- replace all three frontend `ports:` entries in
+  `deploy/compose/docker-compose.yml` with
+  `127.0.0.1:${FRONTEND_HTTP_PORT:-8080}:80` (`FRONTEND_HTTPS_PORT` is then
+  unused, including the HTTP/3 UDP mapping, because Caddy serves no TLS in this
+  pattern);
 - point the proxy at `127.0.0.1:8080` and set `RUNCODES_PUBLIC_URL` to the
   proxy's HTTPS origin.
 
 Caddy keeps serving the SPA and proxying `/api/*`, so the proxy only forwards
 HTTP and the security headers stay in the container. The `caddy_data` volume no
-longer holds certificates; the proxy does.
+longer holds certificates; the proxy does. The proxy also owns HTTP/3: a
+TCP-only proxy terminates TLS and serves HTTP/2, so forwarding `443/udp` to the
+stack would not help. Enable QUIC on the proxy if clients should use HTTP/3.
 
 ## First boot
 
@@ -812,7 +840,8 @@ deploy/compose/
 | judge cannot write the workspace | check `RUNCODES_EXEC_DIR` permissions and the SELinux label; the one-shot makes it writable, but the host must allow it |
 | the frontend loads but API calls fail | run `./deploy.sh logs` and check the backend and Caddy |
 | frontend fails with `rootlessport cannot expose privileged port 80` | the host still starts unprivileged ports at 1024; set `net.ipv4.ip_unprivileged_port_start=80` and run `./deploy.sh up` again; see [Public hostname and TLS](#public-hostname-and-tls) |
-| HTTPS does not load and the frontend log shows ACME errors | DNS does not resolve to this host, or 80/443 are blocked; Caddy retries in the background. Check that the name resolves here and that the provider firewall allows both ports |
+| HTTPS does not load and the frontend log shows ACME errors | DNS does not resolve to this host, or TCP 80/443 are blocked; Caddy retries in the background. Check that the name resolves here and that the provider firewall allows both ports |
+| `curl --http3-only` reports `http_version=2` | the client fell back to HTTP/2: allow 443/udp at the provider firewall, or publish `FRONTEND_HTTPS_PORT=443` (Alt-Svc advertises Caddy's listener port); see [HTTP/3](#http-3) |
 | `http://localhost` returns 404 | the site address is a hostname, so Caddy only answers that Host; use `RUNCODES_PUBLIC_URL`, or `RUNCODES_DOMAIN=:80` for a no-TLS check |
 | no verification mail | the target is still `smtp4dev`, or the relay settings are wrong; see [Mail](#mail) |
 | mail log says `no such host` | `RUNCODES_SMTP_HOST` carries a scheme or a port; use the bare hostname |

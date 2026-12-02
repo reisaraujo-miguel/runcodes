@@ -17,7 +17,7 @@ in where the images come from and how many hosts they use.
 | Process supervision | Compose restart policy | Compose restart policy | user systemd units, linger, boot start |
 | Secrets | environment / root `.env` | `deploy/compose/.env` | Ansible Vault, deployment-user-owned files |
 | Telemetry | opt-in overlay (`make observability-up`) | opt-in overlay (`./deploy.sh observability`) | full stack on the observability host |
-| Public ports | `8080` / `8444` by default, `80` / `443` for a public site | `80` / `443` in the template | `80` / `443` on the edge |
+| Public ports | `8080` / `8444` by default, `80` / `443` for a public site (`443/udp` carries HTTP/3) | `80` / `443` plus `443/udp` in the template | `80` / `443` plus `443/udp` on the edge |
 | TLS | Caddy, optional hostname | Caddy + ACME for the configured hostname | Caddy + ACME on the public edge |
 | Backups | manual `pg_dump` / volume archive | manual `pg_dump` / volume archive | documented backup boundary on `data` |
 

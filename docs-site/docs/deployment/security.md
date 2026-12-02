@@ -18,6 +18,7 @@ Only the edge is public:
 | 22/tcp | SSH | operator/VPN ranges only |
 | 80/tcp | Caddy | ACME HTTP-01 and redirect |
 | 443/tcp | Caddy | SPA, `/api/*`, `/otel/v1/traces` |
+| 443/udp | Caddy | HTTP/3 (QUIC) |
 
 Everything else binds to a private node address (four-machine) or loopback
 (Compose): PostgreSQL, Redis, SeaweedFS, the judge, Prometheus, Grafana, Loki,
@@ -139,8 +140,8 @@ key, or disable browser telemetry. Metrics and logs are not exposed.
 
 ## Host hardening checklist
 
-1. **Provider firewall** — only 22 (operators), 80/443 (edge), and peer traffic
-   to private ports.
+1. **Provider firewall** — only 22 (operators), 80/443 TCP plus 443/udp (edge),
+   and peer traffic to private ports.
 2. **SSH** — keys only, password auth disabled, restrict 22, use a bastion if the
    hosts are public.
 3. **Rootless Podman** — the service stacks and graded runs execute as
@@ -148,8 +149,9 @@ key, or disable browser telemetry. Metrics and logs are not exposed.
    deployment user's storage and socket as sensitive.
 4. **Images** — GHCR packages public or pulled with a read-only token. Do not put
    a write token on the hosts. Pin tags for reproducible deploys.
-5. **TLS** — only Caddy's 443 is public and renews certificates. The private
-   network is plaintext; add WireGuard/IPsec or mTLS if you do not trust it.
+5. **TLS** — only Caddy's 443 is public and renews certificates (TCP for
+   HTTP/1.1 and HTTP/2, UDP for HTTP/3). The private network is plaintext; add
+   WireGuard/IPsec or mTLS if you do not trust it.
 6. **Secrets** — vault-encrypted, restricted files, rotated on a schedule and
    after suspected exposure. No literal `$` in values.
 7. **Grafana** — private, anonymous access and sign-up disabled, no plugin
