@@ -63,7 +63,7 @@ services:
   # OTLP entry point. Applications send traces, metrics and logs here; it is the
   # only process that talks to Tempo and Loki on the write path.
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     restart: unless-stopped
     command: ["--config=/etc/otelcol/config.yaml"]
     environment:
@@ -123,7 +123,7 @@ services:
         condition: service_started
 
   alertmanager:
-    image: prom/alertmanager:v0.35.0
+    image: prom/alertmanager:v0.35.1
     restart: unless-stopped
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
@@ -172,7 +172,7 @@ services:
       - runcodes-network
 
   loki:
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
     restart: unless-stopped
     command: ["-config.file=/etc/loki/loki.yaml"]
     ports:
@@ -264,7 +264,7 @@ services:
         condition: service_started
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     environment:
       TZ: "America/Sao_Paulo"
@@ -353,7 +353,7 @@ services:
         condition: service_started
 
   redis-exporter:
-    image: oliver006/redis_exporter:v1.98.0
+    image: oliver006/redis_exporter:v1.99.0
     restart: unless-stopped
     environment:
       TZ: "America/Sao_Paulo"
