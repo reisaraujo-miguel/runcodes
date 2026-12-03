@@ -4,7 +4,7 @@
 
 services:
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: runcodes-obs-otel-collector
     restart: always
     command: ["--config=/etc/otelcol/config.yaml"]
@@ -60,7 +60,7 @@ services:
       - alertmanager
 
   alertmanager:
-    image: prom/alertmanager:v0.35.0
+    image: prom/alertmanager:v0.35.1
     container_name: runcodes-obs-alertmanager
     restart: always
     command:
@@ -105,7 +105,7 @@ services:
       - observability
 
   loki:
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
     container_name: runcodes-obs-loki
     restart: always
     command: ["-config.file=/etc/loki/loki.yaml"]
@@ -164,7 +164,7 @@ services:
       - observability
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
     container_name: runcodes-obs-grafana
     restart: always
     environment:

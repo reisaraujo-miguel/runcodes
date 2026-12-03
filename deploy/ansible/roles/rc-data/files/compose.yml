@@ -56,7 +56,7 @@ services:
       - data
 
   seaweed:
-    image: chrislusf/seaweedfs:4.54
+    image: chrislusf/seaweedfs:4.56
     container_name: runcodes-data-seaweed
     restart: always
     command: >-
@@ -95,7 +95,7 @@ services:
       - data
 
   redis-exporter:
-    image: oliver006/redis_exporter:v1.98.0
+    image: oliver006/redis_exporter:v1.99.0
     container_name: runcodes-data-redis-exporter
     restart: always
     environment:
