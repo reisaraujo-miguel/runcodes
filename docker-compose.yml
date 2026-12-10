@@ -111,7 +111,7 @@ services:
   # This one-shot then makes it writable by the judge (UID 1000) so it can create
   # its per-commit workspaces, without any manual host setup.
   judge-exec-init:
-    image: alpine:3.24
+    image: alpine:3.25
     user: "0:0"
     restart: "no"
     # Best effort: if the chmod is denied (an unusual userns mapping), the judge
@@ -277,7 +277,7 @@ services:
   # Generate it from the same credentials the backend and judge use, so the
   # gateway is not left open to every container on the bridge.
   seaweed-s3-init:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     # SELinux (enforcing on Fedora) labels the checkout user_home_t, which
     # container_t cannot read: without this the one-shot dies with
