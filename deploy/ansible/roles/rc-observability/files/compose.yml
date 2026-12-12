@@ -141,7 +141,7 @@ services:
       - prometheus
 
   pyroscope:
-    image: grafana/pyroscope:2.4.4
+    image: grafana/pyroscope:2.5.1
     container_name: runcodes-obs-pyroscope
     restart: always
     command:
@@ -226,7 +226,7 @@ services:
       - observability
 
   blackbox-exporter:
-    image: prom/blackbox-exporter:v0.29.1
+    image: prom/blackbox-exporter:v0.30.0
     container_name: runcodes-obs-blackbox-exporter
     restart: always
     command: ["--config.file=/etc/blackbox_exporter/config.yml"]

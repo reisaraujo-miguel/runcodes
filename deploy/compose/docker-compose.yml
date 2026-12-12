@@ -83,7 +83,7 @@ services:
   # Prepares the host execution directory before the judge starts. Podman
   # refuses to create a missing bind-mount source.
   judge-exec-init:
-    image: alpine:3.24
+    image: alpine:3.25
     user: "0:0"
     restart: "no"
     command: ["sh", "-c", "mkdir -p /exec && chmod 0777 /exec || true"]
@@ -199,7 +199,7 @@ services:
       - runcodes-network
 
   seaweed-s3-init:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     security_opt:
       - label=disable
