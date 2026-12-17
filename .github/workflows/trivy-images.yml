@@ -89,7 +89,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload results to the Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
         # Uploads are not allowed for PRs from forks, so skip them there.
         if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork)
         with:
@@ -140,7 +140,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload results to the Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
         if: always()
         with:
           sarif_file: trivy-runner-${{ matrix.image }}.sarif
