@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.24 AS builder
 
 # The backend and the judge share the gRPC contract module in proto/, so this
 # image is built from the repository root; see .dockerignore for the context.
